@@ -17,6 +17,21 @@ FastAPI + Supabase + a no-build JS front end that installs as a PWA.
 3. Project Settings -> API: copy the Project URL and the `service_role` key.
    The key stays on the server (Render env var). Never put it in front-end code or commit it.
 
+### Upgrading an existing database (topics)
+If you already ran `schema.sql` before, run just these two lines in the SQL editor:
+```
+alter table questions add column if not exists topic text;
+create index if not exists questions_topic_idx on questions(subject, topic);
+```
+
+## Optional: AI with Groq (free)
+Not needed for normal text PDFs. It helps with messy layouts and tags topics automatically.
+1. Sign in at https://console.groq.com -> API Keys -> Create API Key (no card needed).
+2. Set `GROQ_API_KEY` (locally and in Render). Default model: `llama-3.3-70b-versatile` (`GROQ_MODEL` to change).
+3. On the Upload page two buttons appear: "AI: tag topics" and "AI: re-read PDF".
+The free tier is rate-limited (about 30 requests/min, 12K tokens/min), so large PDFs are read in small parts.
+The AI only copies answers that are written in the PDF; it never solves questions for you.
+
 ## 2. Run locally
 ```
 python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate

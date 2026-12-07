@@ -1,4 +1,4 @@
-const V = 'sm-practice-v2';
+const V = 'sm-practice-v3';
 const SHELL = ['/', '/static/style.css', '/static/app.js', '/manifest.json',
                '/static/icon-192.png', '/static/icon-512.png'];
 
@@ -17,11 +17,9 @@ self.addEventListener('fetch', e => {
     e.respondWith(fetch(e.request).catch(() => caches.match('/')));
     return;
   }
-  e.respondWith(caches.match(e.request).then(hit => {
-    const net = fetch(e.request).then(r => {
-      if (r.ok) caches.open(V).then(c => c.put(e.request, r.clone()));
-      return r;
-    }).catch(() => hit);
-    return hit || net;
-  }));
+  // network first (so a new version shows up immediately), cache as the offline fallback
+  e.respondWith(fetch(e.request).then(r => {
+    if (r.ok) { const copy = r.clone(); caches.open(V).then(c => c.put(e.request, copy)); }
+    return r;
+  }).catch(() => caches.match(e.request)));
 });

@@ -9,8 +9,10 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+import ai
 import db
-from pdf_parser import parse_pdf
+from pdf_parser import extract_text, parse_pdf
+from syllabus import PATTERN, SYLLABUS, guess_topic
 
 app = FastAPI(title="RRB Station Master Practice")
 
@@ -51,7 +53,7 @@ class LoginIn(BaseModel):
 
 @app.get("/api/me")
 def me(request: Request):
-    return {"auth_required": bool(PIN), "authed": _authed(request)}
+    return {"auth_required": bool(PIN), "authed": _authed(request), "ai": ai.enabled()}
 
 
 @app.post("/api/login")
@@ -66,20 +68,70 @@ def login(body: LoginIn, request: Request, response: Response):
 
 
 # ---------- upload / parse / save ----------
+@app.get("/api/syllabus", dependencies=[Depends(require_auth)])
+def syllabus():
+    return [{"subject": s, "topics": list(t), "pattern": PATTERN.get(s, 0)} for s, t in SYLLABUS.items()]
+
+
 @app.post("/api/parse", dependencies=[Depends(require_auth)])
-def parse(file: UploadFile = File(...)):
+def parse(file: UploadFile = File(...), subject: str = Form(""), topic: str = Form(""),
+          want_chunks: bool = Form(False)):
     data = file.file.read()
     if len(data) > MAX_PDF_MB * 1024 * 1024:
         raise HTTPException(413, f"PDF is larger than {MAX_PDF_MB} MB")
     if not data.startswith(b"%PDF"):
         raise HTTPException(400, "That file is not a PDF")
     questions, message, raw = parse_pdf(data)
-    return {"questions": questions, "message": message, "raw": raw}
+    for q in questions:  # topic: the one you picked, else a keyword guess
+        q["topic"] = topic or guess_topic(subject, q["text"] + " " + " ".join(q["options"]))
+    out = {"questions": questions, "message": message, "raw": raw}
+    if want_chunks:
+        text, _ = extract_text(data)
+        out["chunks"] = ai.chunk_text(text)
+    return out
+
+
+class ChunkIn(BaseModel):
+    text: str = Field(max_length=20000)
+    subject: str = ""
+    topic: str = ""
+
+
+@app.post("/api/ai/extract", dependencies=[Depends(require_auth)])
+def ai_extract(body: ChunkIn):
+    if not ai.enabled():
+        raise HTTPException(400, "AI is not set up. Add GROQ_API_KEY on the server.")
+    try:
+        qs = ai.extract_questions(body.text)
+    except RuntimeError as e:
+        raise HTTPException(502, str(e))
+    for q in qs:
+        q["topic"] = body.topic or guess_topic(body.subject, q["text"] + " " + " ".join(q["options"]))
+    return {"questions": qs}
+
+
+class TopicsIn(BaseModel):
+    subject: str
+    texts: list[str] = Field(max_length=25)
+
+
+@app.post("/api/ai/topics", dependencies=[Depends(require_auth)])
+def ai_topics(body: TopicsIn):
+    if not ai.enabled():
+        raise HTTPException(400, "AI is not set up. Add GROQ_API_KEY on the server.")
+    topics = list(SYLLABUS.get(body.subject, {}))
+    if not topics:
+        raise HTTPException(400, "Unknown subject")
+    try:
+        return {"topics": ai.classify_topics(body.subject, topics, body.texts)}
+    except RuntimeError as e:
+        raise HTTPException(502, str(e))
 
 
 class QIn(BaseModel):
     qno: int | None = None
     subject: str
+    topic: str | None = None
     text: str
     options: list[str]
     answer: int | None = Field(None, ge=0, le=3)
@@ -121,39 +173,59 @@ def _eligible(paper_ids: list[str]):
     def apply(q):
         q = q.not_.is_("answer", "null")
         return q.in_("paper_id", paper_ids) if paper_ids else q
-    return db.all_rows("questions", "id,subject", apply)
+    return db.all_rows("questions", "id,subject,topic", apply)
 
 
 @app.get("/api/subjects", dependencies=[Depends(require_auth)])
 def subjects(paper_ids: str = ""):
     ids = [p for p in paper_ids.split(",") if p]
-    counts = defaultdict(int)
+    subs, tops = defaultdict(int), defaultdict(int)
     for r in _eligible(ids):
-        counts[r["subject"]] += 1
-    return [{"subject": s, "count": c} for s, c in sorted(counts.items())]
+        subs[r["subject"]] += 1
+        tops[(r["subject"], r["topic"] or "")] += 1
+    return {
+        "subjects": [{"subject": s, "count": c} for s, c in sorted(subs.items())],
+        "topics": [{"subject": s, "topic": t, "count": c} for (s, t), c in sorted(tops.items())],
+    }
+
+
+class TopicPick(BaseModel):
+    subject: str
+    topic: str = ""   # "" = questions with no topic tag
+    n: int
 
 
 class StartIn(BaseModel):
-    picks: dict[str, int]
+    picks: dict[str, int] = {}              # subject -> count
+    topic_picks: list[TopicPick] = []       # or: (subject, topic) -> count
     paper_ids: list[str] = []
     shuffle: bool = True
 
 
 @app.post("/api/exam/start", dependencies=[Depends(require_auth)])
 def start_exam(body: StartIn):
-    pool = defaultdict(list)
-    for r in _eligible(body.paper_ids):
-        pool[r["subject"]].append(r["id"])
+    rows = _eligible(body.paper_ids)
     chosen = []
-    for subject, n in body.picks.items():
-        ids = pool.get(subject, [])
-        n = min(max(n, 0), len(ids))
-        chosen += random.sample(ids, n) if body.shuffle else sorted(ids)[:n]
+    if body.topic_picks:
+        pool = defaultdict(list)
+        for r in rows:
+            pool[(r["subject"], r["topic"] or "")].append(r["id"])
+        for p in body.topic_picks:
+            ids = pool.get((p.subject, p.topic), [])
+            n = min(max(p.n, 0), len(ids))
+            chosen += random.sample(ids, n) if body.shuffle else sorted(ids)[:n]
+    else:
+        pool = defaultdict(list)
+        for r in rows:
+            pool[r["subject"]].append(r["id"])
+        for subject, n in body.picks.items():
+            ids = pool.get(subject, [])
+            n = min(max(n, 0), len(ids))
+            chosen += random.sample(ids, n) if body.shuffle else sorted(ids)[:n]
     if not chosen:
         raise HTTPException(400, "Pick at least one question")
-    rows = {r["id"]: r for r in db.by_ids("questions", "id,subject,qno,text,options", chosen)}
-    ordered = [rows[i] for i in chosen if i in rows]  # grouped by subject, as picked
-    return {"questions": ordered}
+    got = {r["id"]: r for r in db.by_ids("questions", "id,subject,topic,qno,text,options", chosen)}
+    return {"questions": [got[i] for i in chosen if i in got]}
 
 
 class SubmitIn(BaseModel):
@@ -220,7 +292,7 @@ def attempt(attempt_id: str):
     if not res:
         raise HTTPException(404, "Attempt not found")
     a = res[0]
-    qs = {q["id"]: q for q in db.by_ids("questions", "id,subject,qno,text,options,answer,explanation",
+    qs = {q["id"]: q for q in db.by_ids("questions", "id,subject,topic,qno,text,options,answer,explanation",
                                          [r["id"] for r in a["review"]])}
     a["questions"] = [
         {**qs[r["id"]], "chosen": r["chosen"]} for r in a["review"] if r["id"] in qs

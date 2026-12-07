@@ -24,26 +24,88 @@ def _is_highlight(span) -> bool:
     return bold or coloured
 
 
+_SUP = str.maketrans("0123456789+-=()ni", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ")
+_SUB = str.maketrans("0123456789+-=()", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎")
+
+
+def _shift(text, table, mark):
+    """Render raised/lowered text as unicode super/subscripts, else as ^x / ^(xy) / _x."""
+    core = text.strip()
+    if not core:
+        return text
+    lead, trail = text[: len(text) - len(text.lstrip())], text[len(text.rstrip()):]
+    if all(ord(c) in table or c.isspace() for c in core):
+        return lead + core.translate(table) + trail
+    return lead + (mark + core if len(core) == 1 else mark + "(" + core + ")") + trail
+
+
+def _line_text(spans):
+    """Join the spans of one line, turning superscripts/subscripts into 10⁶, 4², H₂O, xⁿ⁺¹."""
+    real = [sp for sp in spans if sp["text"].strip()]
+    if not real:
+        return "".join(sp["text"] for sp in spans), "0" * sum(len(sp["text"]) for sp in spans)
+    base = max(real, key=lambda sp: len(sp["text"].strip()))
+    bsize, by = base["size"], base["origin"][1]
+    t_parts, h_parts = [], []
+    for sp in spans:
+        txt = sp["text"]
+        if txt.strip() and sp is not base:
+            small = sp["size"] < bsize * 0.85
+            dy = sp["origin"][1] - by
+            if sp.get("flags", 0) & 1 or (small and dy < -0.12 * bsize):
+                txt = _shift(txt, _SUP, "^")
+            elif small and dy > 0.08 * bsize:
+                txt = _shift(txt, _SUB, "_")
+        flag = "1" if _is_highlight(sp) else "0"
+        t_parts.append(txt)
+        h_parts.append("".join(flag if not ch.isspace() else "0" for ch in txt))
+    return "".join(t_parts), "".join(h_parts)
+
+
+_PAGE_NO = re.compile(r"^\s*(?:page\s*\d+(?:\s*(?:of|/)\s*\d+)?|\d+\s*/\s*\d+)\s*$", re.I)
+_BUBBLES = re.compile(r"^\s*(?:mark|tick|circle|your answer)?\s*:?\s*(?:\(\s*[A-Da-d]\s*\)\s*){3,}$", re.I)
+_LOOKS_LIKE_OPTION = re.compile(r"^\s*[\(\[]?[A-Da-d1-4][\)\].]|^\s*ans", re.I)
+
+
 def extract_text(data: bytes):
-    """Return (text, hl) where hl[i] == '1' if text[i] was bold/coloured."""
+    """Return (text, hl) where hl[i] == '1' if text[i] was bold/coloured.
+    Repeating page headers/footers, page numbers and answer-bubble lines are dropped."""
     doc = pymupdf.open(stream=data, filetype="pdf")
-    t, h = [], []
+    pages = []
     try:
         for page in doc:
+            lines = []
             for block in page.get_text("dict")["blocks"]:
                 if block.get("type") != 0:
                     continue
                 for line in block["lines"]:
-                    for sp in line["spans"]:
-                        s = sp["text"]
-                        flag = "1" if _is_highlight(sp) else "0"
-                        t.append(s)
-                        h.append("".join(flag if not ch.isspace() else "0" for ch in s))
-                    t.append("\n"); h.append("0")
-                t.append("\n"); h.append("0")
+                    t, h = _line_text(line["spans"])
+                    lines.append((t, h))
+            pages.append(lines)
     finally:
         doc.close()
-    return "".join(t), "".join(h)
+
+    sig = lambda t: re.sub(r"\d+", "#", t.strip().lower())
+    edge = []  # signatures found at the top/bottom of each page
+    for lines in pages:
+        ends = lines[:3] + lines[-3:]
+        edge.append({sig(t) for t, _ in ends if t.strip() and not _LOOKS_LIKE_OPTION.match(t)})
+    need = max(2, -(-len(pages) * 2 // 5))  # at least 40% of pages
+    counts = {}
+    for sset in edge:
+        for sg in sset:
+            counts[sg] = counts.get(sg, 0) + 1
+    repeated = {sg for sg, c in counts.items() if c >= need} if len(pages) > 1 else set()
+
+    out_t, out_h = [], []
+    for lines in pages:
+        n = len(lines)
+        for i, (t, h) in enumerate(lines):
+            at_edge = i < 3 or i >= n - 3
+            if _PAGE_NO.match(t) or _BUBBLES.match(t) or (at_edge and sig(t) in repeated):
+                continue
+            out_t.append(t + "\n"); out_h.append(h + "0")
+    return "".join(out_t), "".join(out_h)
 
 
 def _norm(t: str, h: str):
@@ -130,7 +192,34 @@ def _ans_from(rx, s):
     return _IDX[(m.group(1) or m.group(2)).lower()], m.start()
 
 
+_HEADING = re.compile(r"^[ \t]*[A-Z0-9][A-Z0-9 &|/:.,()'’\-–—]{9,}$", re.M)
+
+
+def _trim_tail(t, h, digits):
+    """Cut text that follows the 4th option: a following ALL-CAPS section heading
+    (e.g. 'PRINTABLE ANSWER SHEET', 'SCORE CALCULATOR') ends the question."""
+    rx = OPT_DIGIT if digits else OPT_LETTER
+    ms = list(rx.finditer(t))
+    labels = [(x.group(1) or x.group(2)).lower() for x in ms]
+    want = list("1234") if digits else list("abcd")
+    start = next((i for i in range(len(labels) - 3, -1, -1) if labels[i : i + 4] == want), None)
+    if start is None:
+        return t, h
+    i = ms[start + 3].end()
+    while i < len(t) and t[i] in " \t\n":
+        i += 1
+    eol = t.find("\n", i)  # the last option's own line is kept
+    if eol == -1:
+        return t, h
+    for m in _HEADING.finditer(t, eol):
+        line = m.group(0).strip()
+        if len(line.split()) >= 2 and sum(c.isalpha() for c in line) >= 6:
+            return t[: m.start()], h[: m.start()]
+    return t, h
+
+
 def _parse_block(qno, t, h, key, digits):
+    t, h = _trim_tail(t, h, digits)
     t, h = _norm(t, h)
     issues, explanation, src = [], None, None
     arx = _answer_rx(digits)
@@ -179,6 +268,8 @@ def _parse_block(qno, t, h, key, digits):
                     answer, src = hot.index(True), "highlight"
         if any(not o for o in options):
             issues.append("An option is empty")
+        if options and len(options[3]) > 300:
+            issues.append("Option D is very long - extra text from the PDF may have been captured")
     if not question:
         issues.append("Question text is empty")
     if answer is None:

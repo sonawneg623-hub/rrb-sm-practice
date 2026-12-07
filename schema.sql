@@ -48,3 +48,7 @@ grant all on all tables in schema public to service_role;
 grant all on all sequences in schema public to service_role;
 alter default privileges in schema public grant all on tables to service_role;
 alter default privileges in schema public grant all on sequences to service_role;
+
+-- ===== Upgrade for topic practice (safe to run on an existing database) =====
+alter table questions add column if not exists topic text;
+create index if not exists questions_topic_idx on questions(subject, topic);
