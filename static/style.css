@@ -281,3 +281,12 @@ details.sec[open] summary { border-bottom: 1px solid var(--line); }
 .res-top { gap: 2rem; }
 .exam-top .btn.ghost { color: #fff; border-color: #ffffff55; }
 .sub-row.topic .btn { min-width: 5.6rem; }
+
+/* long file names / titles must never push the layout wider than the screen */
+@media (min-width: 900px) { .app { grid-template-columns: 248px minmax(0, 1fr); } }
+main, .card, .grow, .list-item > div, .pq, details.sec { min-width: 0; }
+h1, h2, h3, b, .list-item b, .qtext, .ro, .expl, .ttl-t { overflow-wrap: anywhere; }
+label.chip { display: inline-flex; align-items: center; max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; border-radius: 14px; }
+.list-item { flex-wrap: nowrap; align-items: flex-start; }
+.list-item .btn, .list-item .score-pill { flex: none; }
+@media (max-width: 520px) { .list-item { flex-wrap: wrap; } .list-item .grow { flex-basis: 100%; } .list-item .btn { margin-left: 0; } }

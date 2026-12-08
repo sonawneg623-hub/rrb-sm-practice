@@ -24,6 +24,9 @@ try:
         info = exc.args[0] if exc.args and isinstance(exc.args[0], dict) else {}
         msg = info.get("message") or str(exc)
         hint = info.get("hint") or ""
+        if "topic" in msg and "column" in msg:
+            hint = ("Your database needs the topic upgrade. In Supabase > SQL Editor run: "
+                    "alter table questions add column if not exists topic text;")
         return JSONResponse(status_code=500, content={"detail": f"Database error: {msg}. {hint}".strip()})
 except ImportError:  # pragma: no cover
     pass

@@ -48,6 +48,10 @@ function shell(active, inner) {
       ${tabs.map(([k, n, i]) => `<button ${k === active ? 'aria-current="page"' : ''} onclick="go('${k}')">${ic(i)}<span>${n}</span></button>`).join('')}</nav>
     <main id="main">${inner}</main></div>`;
 }
+function showError(active, e, retry) {
+  if (e && e.message === 'Login required') return;
+  shell(active, `<div class="banner" role="alert"><b>Something went wrong.</b><br>${esc(e && e.message || e)}</div><button class="btn" onclick="${retry}">Try again</button>`);
+}
 function go(v) { clearInterval(timer); ({ home, builder, upload, library })[v](); window.scrollTo(0, 0); }
 
 // ---------- login ----------
@@ -71,7 +75,7 @@ function trendSvg(list) {
 }
 async function home() {
   shell('home', '<p class="muted">Loading…</p>');
-  let list; try { list = await api('/attempts'); } catch (e) { return; }
+  let list; try { list = await api('/attempts'); } catch (e) { return showError('home', e, "go('home')"); }
   const n = list.length, saved = localStorage.getItem(KEY);
   const pcts = list.map(a => pct(+a.score, +a.max_score));
   const avg = n ? Math.round(pcts.reduce((a, b) => a + b, 0) / n * 10) / 10 : 0;
@@ -107,7 +111,7 @@ async function home() {
 // ---------- upload ----------
 async function upload() {
   parsed = null;
-  try { await ensureSyl(); } catch (e) { return; }
+  try { await ensureSyl(); } catch (e) { return showError('upload', e, "go('upload')"); }
   shell('upload', `
     <h1>Upload questions</h1>
     <div id="msg"></div>
@@ -242,7 +246,7 @@ async function savePaper() {
 // ---------- library ----------
 async function library() {
   shell('library', '<h1>Library</h1><p class="muted">Loading…</p>');
-  let ps; try { ps = await api('/papers'); } catch (e) { return; }
+  let ps; try { ps = await api('/papers'); } catch (e) { return showError('library', e, "go('library')"); }
   shell('library', `<h1>Library</h1><div class="card">
     ${ps.length ? ps.map(p => `<div class="list-item"><div class="grow"><b>${esc(p.title)}</b>
       <div class="muted small">${p.n_questions} questions · added ${fmtDate(p.created_at)}</div></div>
@@ -258,9 +262,12 @@ async function delPaper(id) {
 let bld = { papers: [], sel: new Set(), subs: [], tops: [], mode: 'subject', durTouched: false };
 async function builder(preset) {
   shell('builder', '<h1>Practice</h1><p class="muted">Loading…</p>');
-  try { await ensureSyl(); bld.papers = await api('/papers'); } catch (e) { return; }
-  bld.sel = new Set(); bld.durTouched = false; bld.mode = preset === 'topic' ? 'topic' : 'subject';
-  await loadSubs(); renderBuilder();
+  try {
+    await ensureSyl(); bld.papers = await api('/papers');
+    bld.sel = new Set(); bld.durTouched = false; bld.mode = preset === 'topic' ? 'topic' : 'subject';
+    await loadSubs();
+  } catch (e) { return showError('builder', e, "go('builder')"); }
+  renderBuilder();
   if (preset === true) fillPattern();
 }
 async function loadSubs() {
@@ -304,7 +311,11 @@ function renderBuilder(keep = {}) {
       <button class="btn amber" onclick="startExam()">Start test</button></div>`);
   sumPicks();
 }
-async function togglePaper(id) { const keep = readPicks(); bld.sel.has(id) ? bld.sel.delete(id) : bld.sel.add(id); await loadSubs(); renderBuilder(keep); }
+async function togglePaper(id) {
+  const keep = readPicks(); bld.sel.has(id) ? bld.sel.delete(id) : bld.sel.add(id);
+  try { await loadSubs(); } catch (e) { return showError('builder', e, "go('builder')"); }
+  renderBuilder(keep);
+}
 function readPicks() {
   const o = { open: [...document.querySelectorAll('details[data-open][open]')].map(d => d.dataset.open) };
   document.querySelectorAll('[data-k]').forEach(i => { o[i.dataset.k] = Math.max(0, Math.min(+i.max, Math.floor(+i.value) || 0)); });
@@ -436,7 +447,7 @@ async function submitExam() {
 // ---------- result & review ----------
 async function openAttempt(id) {
   shell('home', '<p class="muted">Loading result…</p>');
-  try { cur = await api('/attempts/' + id); } catch (e) { return; }
+  try { cur = await api('/attempts/' + id); } catch (e) { return showError('home', e, "go('home')"); }
   renderResult();
 }
 function renderResult() {
