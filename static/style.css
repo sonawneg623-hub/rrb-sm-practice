@@ -290,3 +290,5 @@ label.chip { display: inline-flex; align-items: center; max-width: 100%; white-s
 .list-item { flex-wrap: nowrap; align-items: flex-start; }
 .list-item .btn, .list-item .score-pill { flex: none; }
 @media (max-width: 520px) { .list-item { flex-wrap: wrap; } .list-item .grow { flex-basis: 100%; } .list-item .btn { margin-left: 0; } }
+.locked .exam-top, .locked .exam-body { pointer-events: none; user-select: none; filter: grayscale(.4); opacity: .6; }
+#tdlg h2 { margin-bottom: .6rem; }

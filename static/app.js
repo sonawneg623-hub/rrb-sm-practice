@@ -365,19 +365,61 @@ function quickTopic(idx) {
 function persist() { try { localStorage.setItem(KEY, JSON.stringify(ex)); } catch (e) { } }
 function resume() { try { ex = JSON.parse(localStorage.getItem(KEY)); runExam(); } catch (e) { discard(); } }
 function discard() { localStorage.removeItem(KEY); ex = null; home(); }
-function runExam() { clearInterval(timer); renderExam(); timer = setInterval(tick, 1000); tick(); }
+let tstate = { status: 'submitting', msg: '', id: null }, autoBusy = false;
+function runExam() {
+  clearInterval(timer);
+  if (ex.locked || ex.endAt - Date.now() <= 0) return timeUp(); // time already over (e.g. page was reopened)
+  renderExam(); timer = setInterval(tick, 1000); tick();
+}
 function tick() {
+  if (!ex || ex.locked) return;
   const left = Math.round((ex.endAt - Date.now()) / 1000), b = $('#clock');
   if (b) { b.textContent = fmtTime(left); b.classList.toggle('low', left <= 300); }
-  if (left <= 0) { clearInterval(timer); toast('Time is up — submitting your test'); submitExam(); }
+  if (left <= 0) timeUp();
 }
+// Time is up: lock everything, submit automatically, then let the person open the result.
+function timeUp() {
+  clearInterval(timer);
+  ex.locked = true; ex.pal = false; persist();
+  tstate = { status: 'submitting', msg: '', id: null };
+  renderExam();
+  autoSubmit();
+}
+async function autoSubmit() {
+  if (autoBusy) return; autoBusy = true;
+  tstate = { status: 'submitting', msg: '', id: null }; paintTimeDlg();
+  try {
+    const r = await post('/exam/submit', { question_ids: ex.questions.map(q => q.id), answers: ex.answers, time_taken: ex.duration_min * 60, title: ex.title, marks_per_q: ex.marks_per_q, negative: ex.negative, duration_min: ex.duration_min });
+    localStorage.removeItem(KEY); tstate = { status: 'ready', msg: '', id: r.id };
+  } catch (e) {
+    if (e.message === 'Login required') { autoBusy = false; return; }
+    tstate = { status: 'error', msg: e.message, id: null };
+  }
+  autoBusy = false; paintTimeDlg();
+}
+function openTimeDlg() {
+  const d = $('#tdlg'); if (!d) return;
+  d.addEventListener('cancel', e => e.preventDefault()); // Esc cannot close it
+  if (!d.open) d.showModal();
+  paintTimeDlg();
+}
+function paintTimeDlg() {
+  const el = $('#tbody'); if (!el) return;
+  const t = tstate;
+  el.innerHTML = t.status === 'ready'
+    ? `<p>Your answers have been submitted. You can no longer change anything.</p><div class="row" style="justify-content:flex-end"><button class="btn amber" onclick="showResult()">Show result</button></div>`
+    : t.status === 'error'
+      ? `<p>Your answers are safe on this device, but they could not be sent: ${esc(t.msg)}</p><div class="row" style="justify-content:flex-end"><button class="btn amber" onclick="autoSubmit()">Try again</button></div>`
+      : `<p>Saving your answers…</p><div class="row" style="justify-content:flex-end"><button class="btn amber" disabled>Show result</button></div>`;
+}
+function showResult() { const id = tstate.id; ex = null; $('#tdlg')?.close(); openAttempt(id); }
 const qStatus = i => { const id = ex.questions[i].id, a = ex.answers[id] !== undefined, m = ex.marked[id]; return a && m ? 'am' : m ? 'mr' : a ? 'an' : ex.visited[id] ? 'na' : 'nv'; };
 function renderExam() {
   const q = ex.questions[ex.cur]; ex.visited[q.id] = 1;
   const subs = [...new Set(ex.questions.map(x => x.subject))], sel = ex.answers[q.id];
   const c = { an: 0, na: 0, nv: 0, mr: 0, am: 0 }; ex.questions.forEach((_, i) => c[qStatus(i)]++);
   const done = Object.keys(ex.answers).length, n = ex.questions.length, last = ex.cur === n - 1;
-  app.innerHTML = `<div class="exam">
+  app.innerHTML = `<div class="exam ${ex.locked ? 'locked' : ''}">
     <div class="exam-top">
       <div class="ttl"><span class="lamp"></span><span class="ttl-t">${esc(ex.title)}</span></div>
       <div class="prog"><small>${done} of ${n} answered</small><div class="track"><i style="width:${pct(done, n)}%"></i></div></div>
@@ -414,28 +456,30 @@ function renderExam() {
         <div class="tile"><b>${Object.keys(ex.marked).length}</b>marked for review</div><div class="tile"><b id="dleft">–</b>time left</div></div>
       <div class="row" style="justify-content:flex-end"><button class="btn ghost" onclick="$('#dlg').close()">Keep working</button>
         <button class="btn amber" onclick="$('#dlg').close(); submitExam()">Submit test</button></div></dialog>
+    <dialog id="tdlg"><h2>Time is up</h2><div id="tbody"></div></dialog>
   </div>`;
-  tick(); persist(); bindSwipe();
+  tick(); persist(); bindSwipe(); if (ex.locked) openTimeDlg();
 }
 function bindSwipe() {
   const el = $('#qcard'); if (!el) return; let x0 = 0, y0 = 0;
   el.addEventListener('touchstart', e => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
   el.addEventListener('touchend', e => { const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0; if (Math.abs(dx) > 70 && Math.abs(dy) < 45) nav(dx < 0 ? 1 : -1); }, { passive: true });
 }
-function togglePal() { ex.pal = !ex.pal; renderExam(); }
-function askSubmit() { $('#dleft').textContent = fmtTime((ex.endAt - Date.now()) / 1000); $('#dlg').showModal(); }
-function choose(k) { ex.answers[ex.questions[ex.cur].id] = k; renderExam(); }
-function clearAns() { delete ex.answers[ex.questions[ex.cur].id]; renderExam(); }
-function nav(d) { ex.cur = Math.max(0, Math.min(ex.questions.length - 1, ex.cur + d)); ex.pal = false; renderExam(); window.scrollTo(0, 0); }
-function goTo(i) { ex.cur = i; ex.pal = false; renderExam(); window.scrollTo(0, 0); }
-function markNext() { ex.marked[ex.questions[ex.cur].id] = 1; nav(1); }
-function jumpSubject(si) { const s = [...new Set(ex.questions.map(q => q.subject))][si], i = ex.questions.findIndex(q => q.subject === s); if (i >= 0) goTo(i); }
+function togglePal() { if (ex.locked) return; ex.pal = !ex.pal; renderExam(); }
+function askSubmit() { if (ex.locked) return; $('#dleft').textContent = fmtTime((ex.endAt - Date.now()) / 1000); $('#dlg').showModal(); }
+function choose(k) { if (ex.locked) return; ex.answers[ex.questions[ex.cur].id] = k; renderExam(); }
+function clearAns() { if (ex.locked) return; delete ex.answers[ex.questions[ex.cur].id]; renderExam(); }
+function nav(d) { if (ex.locked) return; ex.cur = Math.max(0, Math.min(ex.questions.length - 1, ex.cur + d)); ex.pal = false; renderExam(); window.scrollTo(0, 0); }
+function goTo(i) { if (ex.locked) return; ex.cur = i; ex.pal = false; renderExam(); window.scrollTo(0, 0); }
+function markNext() { if (ex.locked) return; ex.marked[ex.questions[ex.cur].id] = 1; nav(1); }
+function jumpSubject(si) { if (ex.locked) return; const s = [...new Set(ex.questions.map(q => q.subject))][si], i = ex.questions.findIndex(q => q.subject === s); if (i >= 0) goTo(i); }
 document.addEventListener('keydown', e => {
-  if (!ex || !$('#clock') || $('#dlg')?.open || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+  if (!ex || ex.locked || !$('#clock') || $('#dlg')?.open || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
   const k = e.key.toLowerCase();
   if (k.length === 1 && 'abcd'.includes(k)) choose('abcd'.indexOf(k)); else if (k === 'n') nav(1); else if (k === 'p') nav(-1);
 });
 async function submitExam() {
+  if (ex.locked) return;
   clearInterval(timer);
   const used = Math.min(ex.duration_min * 60, Math.round((Date.now() - ex.startedAt) / 1000));
   try {
