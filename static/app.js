@@ -99,13 +99,42 @@ async function home() {
     ${n ? `<div class="grid2 wide">
       <div class="card"><h2>Score trend</h2>${trendSvg(list)}</div>
       <div class="card"><h2>Weakest subjects first</h2>${subs.length ? subs.map(([s, p]) => `<div class="brow"><span>${esc(s)}</span><div class="track"><i class="${tone(p)}" style="width:${p}%"></i></div><b>${p}%</b></div>`).join('') : '<p class="muted small">No data yet.</p>'}</div></div>` : ''}
-    <div class="card"><h2>Recent tests</h2>
-      ${n ? list.slice(0, 10).map(a => `<div class="list-item"><div class="grow"><b>${esc(a.title)}</b>
-        <div class="muted small">${fmtDate(a.created_at)} · ${a.total} questions · ${fmtTime(a.time_taken)}</div></div>
-        <span class="score-pill">${a.score}/${a.max_score} · ${pct(+a.score, +a.max_score)}%</span>
-        <button class="btn sm ghost" onclick="openAttempt('${a.id}')">Review</button></div>`).join('')
-      : `<p class="muted">No tests yet. Upload a question PDF, then start a test.</p><button class="btn" onclick="go('upload')">Upload a PDF</button>`}
-    </div>`);
+    <div class="card" id="hist"></div>`);
+  hist.all = list; renderHistory();
+}
+
+// ---------- test history (filter by date, sort) ----------
+const hist = { date: '', sort: 'new', all: [] };
+const dkey = d => new Date(d).toLocaleDateString('en-CA'); // local YYYY-MM-DD
+const prettyDay = k => new Date(k + 'T00:00:00').toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
+const SORTS = { new: 'Newest first', old: 'Oldest first', high: 'Highest score', low: 'Lowest score' };
+function setHistDate(v) { hist.date = v || ''; renderHistory(); }
+function setHistSort(v) { hist.sort = v; renderHistory(); }
+function renderHistory() {
+  const el = $('#hist'); if (!el) return;
+  const all = hist.all, days = {};
+  all.forEach(a => { const k = dkey(a.created_at); days[k] = (days[k] || 0) + 1; });
+  const keys = Object.keys(days).sort().reverse();
+  const sc = a => pct(+a.score, +a.max_score);
+  const rows = all.filter(a => !hist.date || dkey(a.created_at) === hist.date).sort((x, y) =>
+    hist.sort === 'old' ? new Date(x.created_at) - new Date(y.created_at) : hist.sort === 'high' ? sc(y) - sc(x) : hist.sort === 'low' ? sc(x) - sc(y) : new Date(y.created_at) - new Date(x.created_at));
+  const shown = hist.date ? rows : rows.slice(0, 6);
+  const note = !all.length || (hist.date && !rows.length) ? '' : hist.date
+    ? `${rows.length} test${rows.length === 1 ? '' : 's'} on ${prettyDay(hist.date)}`
+    : `Showing ${shown.length} of ${all.length} tests — pick a date to see that day's tests`;
+  el.innerHTML = `<div class="hist-head"><h2>Test history</h2>
+    <div class="hist-tools">
+      <input type="date" id="hd" aria-label="Show tests from this date" value="${esc(hist.date)}" max="${dkey(new Date())}" onchange="setHistDate(this.value)">
+      <select aria-label="Sort tests" onchange="setHistSort(this.value)">${Object.entries(SORTS).map(([k, n]) => `<option value="${k}" ${hist.sort === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div></div>
+    ${all.length ? `<div class="day-chips" role="group" aria-label="Dates with tests">
+      <button class="chip" aria-pressed="${!hist.date}" onclick="setHistDate('')">All dates</button>
+      ${keys.slice(0, 14).map(k => `<button class="chip" aria-pressed="${hist.date === k}" onclick="setHistDate('${k}')">${prettyDay(k).replace(/, \d{4}$/, '')} · ${days[k]}</button>`).join('')}</div>` : ''}
+    <p class="muted small" style="margin:.2rem 0 .8rem">${note}</p>
+    ${shown.length ? `<div class="tcards">${shown.map(a => `<div class="tcard">
+        <div class="grow"><b>${esc(a.title)}</b><div class="muted small">${fmtDate(a.created_at)}<br>${a.total} questions · ${fmtTime(a.time_taken)}</div></div>
+        <div class="tc-foot"><span class="score-pill">${a.score}/${a.max_score} · ${sc(a)}%</span><button class="btn sm ghost" onclick="openAttempt('${a.id}')">Review</button></div></div>`).join('')}</div>`
+    : all.length ? `<p class="muted">No tests on ${prettyDay(hist.date)}.</p><button class="btn sm" onclick="setHistDate('')">Show all dates</button>`
+      : `<p class="muted">No tests yet. Upload a question PDF, then start a test.</p><button class="btn" onclick="go('upload')">Upload a PDF</button>`}`;
 }
 
 // ---------- upload ----------

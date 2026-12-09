@@ -286,7 +286,7 @@ def submit_exam(body: SubmitIn):
 @app.get("/api/attempts", dependencies=[Depends(require_auth)])
 def attempts():
     cols = "id,created_at,title,score,max_score,correct,wrong,skipped,total,time_taken,per_subject"
-    return db.sb().table("attempts").select(cols).order("created_at", desc=True).limit(50).execute().data
+    return db.sb().table("attempts").select(cols).order("created_at", desc=True).limit(300).execute().data
 
 
 @app.get("/api/attempts/{attempt_id}", dependencies=[Depends(require_auth)])
