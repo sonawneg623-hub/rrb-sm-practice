@@ -53,7 +53,38 @@ function showError(active, e, retry) {
   if (e && e.message === 'Login required') return;
   shell(active, `<div class="banner" role="alert"><b>Something went wrong.</b><br>${esc(e && e.message || e)}</div><button class="btn" onclick="${retry}">Try again</button>`);
 }
-function go(v) { clearInterval(timer); ({ home, builder, analysis, upload, library })[v](); window.scrollTo(0, 0); }
+// ---------- routing: every screen has its own URL (History API) ----------
+const PATHS = { home: '/', builder: '/practice', analysis: '/analysis', upload: '/upload', library: '/library' };
+const TITLES = { '': 'Home', practice: 'Practice', analysis: 'Analysis', upload: 'Upload', library: 'Library', test: 'Result', exam: 'Test in progress' };
+const slug = s => String(s).toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+function go(v) { to(PATHS[v] || '/'); }
+function to(path, replace = false) {
+  if (location.pathname + location.search !== path) history[replace ? 'replaceState' : 'pushState'](null, '', path);
+  route();
+}
+window.addEventListener('popstate', () => route());
+async function route() {
+  const seg = location.pathname.split('/').filter(Boolean).map(decodeURIComponent), first = seg[0] || '';
+  window.scrollTo(0, 0);
+  if (ex && first !== 'exam') {                      // the back button must not abandon a running test
+    history.pushState(null, '', '/exam'); if (!ex.locked) toast('Submit or finish your test first'); return;
+  }
+  if (first !== 'exam') clearInterval(timer);
+  document.title = (TITLES[first] || 'Home') + ' · SM Practice';
+  switch (first) {
+    case '': return home();
+    case 'practice': return builder(seg[1] === 'topic' ? 'topic' : seg[1] === 'mock' ? true : undefined);
+    case 'analysis': return analysis();
+    case 'upload': return upload();
+    case 'library': return library(seg[1], seg[2]);
+    case 'test': return seg[1] ? showAttempt(seg[1], seg[2] === 'review' ? (seg[3] || 'all') : null) : to('/', true);
+    case 'exam':
+      if (!ex) { try { ex = JSON.parse(localStorage.getItem(KEY)); } catch (e) { ex = null; } }
+      if (ex && ex.endAt) return runExam();
+      ex = null; return to('/', true);
+    default: return to('/', true);
+  }
+}
 
 // ---------- login ----------
 function showLogin() {
@@ -89,7 +120,7 @@ async function home() {
       <p>${saved ? 'The timer kept running while you were away.' : 'Computer-based test, 100 questions, 120 minutes, one-third negative marking — the Station Master CBT pattern.'}</p>
       <div class="row">${saved
       ? `<button class="btn amber" onclick="resume()">Resume test</button><button class="btn ghost" onclick="discard()">Discard it</button>`
-      : `<button class="btn amber" onclick="builder(true)">Start full mock</button><button class="btn ghost" onclick="builder('topic')">Practice a topic</button>`}</div>
+      : `<button class="btn amber" onclick="to('/practice/mock')">Start full mock</button><button class="btn ghost" onclick="to('/practice/topic')">Practice a topic</button>`}</div>
     </section>
     <div class="stats">
       <div class="stat"><b>${n}</b><span>tests taken</span></div>
@@ -135,7 +166,7 @@ function renderHistory() {
     <p class="muted small" style="margin:.2rem 0 .8rem">${note}</p>
     ${shown.length ? `<div class="tcards">${shown.map(a => `<div class="tcard">
         <div class="grow"><b>${esc(a.title)}</b><div class="muted small">${fmtDate(a.created_at)}<br>${a.total} questions · ${fmtTime(a.time_taken)}</div></div>
-        <div class="tc-foot"><span class="score-pill">${a.score}/${a.max_score} · ${sc(a)}%</span><button class="btn sm ghost" onclick="openAttempt('${a.id}')">Review</button></div></div>`).join('')}</div>`
+        <div class="tc-foot"><span class="score-pill">${a.score}/${a.max_score} · ${sc(a)}%</span><button class="btn sm ghost" onclick="to('/test/${a.id}')">Review</button></div></div>`).join('')}</div>`
     : all.length ? `<p class="muted">No tests on ${prettyDay(hist.date)}.</p><button class="btn sm" onclick="setHistDate('')">Show all dates</button>`
       : `<p class="muted">No tests yet. Upload a question PDF, then start a test.</p><button class="btn" onclick="go('upload')">Upload a PDF</button>`}`;
 }
@@ -340,26 +371,41 @@ async function savePaper() {
   banner('');
   try {
     const r = await post('/papers', { title: parsed.title, questions: qs.map(q => ({ qno: +q.qno || null, subject: q.subject, topic: q.topic || null, text: q.text.trim(), options: q.options.map(o => o.trim()), answer: q.answer, explanation: q.explanation })) });
-    toast(`Saved ${r.saved} questions`); library();
+    toast(`Saved ${r.saved} questions`); lib.t = 0; to('/library');
   } catch (e) { banner('Could not save: ' + e.message); window.scrollTo(0, 0); }
 }
 
 // ---------- library: subject > topic > PDFs ----------
-let lib = { data: null, subject: null, topic: null, subs: [], tops: [] };
-async function library() {
-  shell('library', '<h1>Library</h1><p class="muted">Loading…</p>');
-  try { await ensureSyl(); lib.data = await api('/library'); } catch (e) { return showError('library', e, "go('library')"); }
-  lib.subject = null; lib.topic = null; renderLibrary();
+let lib = { data: null, t: 0, subject: null, topic: null, subs: [], tops: [] };
+async function library(sSlug, tSlug) {
+  if (!lib.data || Date.now() - lib.t > 30000) {
+    shell('library', '<h1>Library</h1><p class="muted">Loading…</p>');
+    try { await ensureSyl(); lib.data = await api('/library'); lib.t = Date.now(); } catch (e) { return showError('library', e, "go('library')"); }
+  }
+  libFromSlugs(sSlug, tSlug); renderLibrary();
+}
+function libFromSlugs(ss, ts) {
+  const rows = lib.data.rows, names = [...new Set([...subjectsList(), ...rows.map(r => r.subject)])];
+  lib.subject = ss ? names.find(n => slug(n) === ss) || null : null; lib.topic = null;
+  if (lib.subject && ts) {
+    const tops = [...new Set(rows.filter(r => r.subject === lib.subject).map(r => r.topic))];
+    lib.topic = ts === 'untagged' ? (tops.includes('') ? '' : null) : (tops.find(t => t && slug(t) === ts) ?? null);
+  }
+}
+function libPath() {
+  let p = '/library';
+  if (lib.subject) { p += '/' + slug(lib.subject); if (lib.topic !== null) p += '/' + (lib.topic ? slug(lib.topic) : 'untagged'); }
+  return p;
 }
 async function libReload() {
-  try { lib.data = await api('/library'); } catch (e) { return showError('library', e, "go('library')"); }
-  renderLibrary();
+  try { lib.data = await api('/library'); lib.t = Date.now(); } catch (e) { return showError('library', e, "go('library')"); }
+  renderLibrary(); history.replaceState(null, '', libPath());   // renderLibrary may have stepped up a level
 }
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const sumRows = rs => ({ q: rs.reduce((a, r) => a + r.count, 0), ans: rs.reduce((a, r) => a + r.answered, 0), pdfs: new Set(rs.map(r => r.paper_id)).size });
-function libSubject(i) { lib.subject = lib.subs[i]; lib.topic = null; renderLibrary(); window.scrollTo(0, 0); }
-function libTopic(i) { lib.topic = lib.tops[i]; renderLibrary(); window.scrollTo(0, 0); }
-function libUp(level) { if (level === 0) lib.subject = null; lib.topic = null; renderLibrary(); window.scrollTo(0, 0); }
+function libSubject(i) { to('/library/' + slug(lib.subs[i])); }
+function libTopic(i) { to('/library/' + slug(lib.subject) + '/' + (lib.tops[i] ? slug(lib.tops[i]) : 'untagged')); }
+function libUp(level) { to(level === 0 ? '/library' : '/library/' + slug(lib.subject)); }
 function renderLibrary() {
   const { papers, rows } = lib.data, pmap = Object.fromEntries(papers.map(p => [p.id, p]));
   if (!rows.length) return shell('library', `<h1>Library</h1><div class="card"><p class="muted">Nothing here yet. Upload a PDF and choose its subject and topic.</p><button class="btn" onclick="go('upload')">Upload your first PDF</button></div>`);
@@ -434,7 +480,7 @@ async function loadSubs() {
   bld.subs = r.subjects.sort((a, b) => ord(a.subject) - ord(b.subject));
   bld.tops = r.topics.sort((a, b) => ord(a.subject) - ord(b.subject) || a.topic.localeCompare(b.topic));
 }
-function setMode(m) { bld.mode = m; renderBuilder(); }
+function setMode(m) { bld.mode = m; history.replaceState(null, '', m === 'topic' ? '/practice/topic' : '/practice'); renderBuilder(); }
 function renderBuilder(keep = {}) {
   const bySub = {}; bld.tops.forEach((t, idx) => (bySub[t.subject] ||= []).push({ ...t, idx }));
   const body = bld.mode === 'subject'
@@ -500,7 +546,7 @@ async function launch(body, dur, title) {
       duration_min: dur, endAt: Date.now() + dur * 60000, startedAt: Date.now(), pal: false,
       title: title || 'Practice test · ' + new Date().toLocaleDateString([], { day: 'numeric', month: 'short' }),
     };
-    persist(); runExam();
+    persist(); to('/exam');
   } catch (e) { toast(e.message, 5000); }
 }
 function startExam() {
@@ -522,8 +568,8 @@ function quickTopic(idx) {
 
 // ---------- exam ----------
 function persist() { try { localStorage.setItem(KEY, JSON.stringify(ex)); } catch (e) { } }
-function resume() { try { ex = JSON.parse(localStorage.getItem(KEY)); runExam(); } catch (e) { discard(); } }
-function discard() { localStorage.removeItem(KEY); ex = null; home(); }
+function resume() { try { ex = JSON.parse(localStorage.getItem(KEY)); to('/exam'); } catch (e) { discard(); } }
+function discard() { localStorage.removeItem(KEY); ex = null; to('/', true); }
 let tstate = { status: 'submitting', msg: '', id: null }, autoBusy = false;
 function flushTime(upTo = Date.now()) {
   if (!ex || !ex.lastId || !ex.lastAt) return;
@@ -582,7 +628,7 @@ function paintTimeDlg() {
       ? `<p>Your answers are safe on this device, but they could not be sent: ${esc(t.msg)}</p><div class="row" style="justify-content:flex-end"><button class="btn amber" onclick="autoSubmit()">Try again</button></div>`
       : `<p>Saving your answers…</p><div class="row" style="justify-content:flex-end"><button class="btn amber" disabled>Show result</button></div>`;
 }
-function showResult() { const id = tstate.id; ex = null; $('#tdlg')?.close(); openAttempt(id); }
+function showResult() { const id = tstate.id; ex = null; $('#tdlg')?.close(); to('/test/' + id, true); }
 const qStatus = i => { const id = ex.questions[i].id, a = ex.answers[id] !== undefined, m = ex.marked[id]; return a && m ? 'am' : m ? 'mr' : a ? 'an' : ex.visited[id] ? 'na' : 'nv'; };
 function renderExam() {
   const q = ex.questions[ex.cur]; ex.visited[q.id] = 1;
@@ -655,15 +701,18 @@ async function submitExam() {
   const used = Math.min(ex.duration_min * 60, Math.round((Date.now() - ex.startedAt) / 1000));
   try {
     const r = await post('/exam/submit', { question_ids: ex.questions.map(q => q.id), answers: ex.answers, time_taken: used, title: ex.title, marks_per_q: ex.marks_per_q, negative: ex.negative, duration_min: ex.duration_min, times: ex.times || {} });
-    localStorage.removeItem(KEY); ex = null; openAttempt(r.id);
+    localStorage.removeItem(KEY); ex = null; to('/test/' + r.id, true);
   } catch (e) { if (e.message === 'Login required') return; ex.failed = true; renderExam(); clearInterval(timer); }
 }
 
 // ---------- result & review ----------
-async function openAttempt(id) {
-  shell('home', '<p class="muted">Loading result…</p>');
-  try { cur = await api('/attempts/' + id); } catch (e) { return showError('home', e, "go('home')"); }
-  renderResult();
+const openAttempt = id => to('/test/' + id);
+async function showAttempt(id, review) {
+  if (!cur || cur.id !== id) {
+    shell('home', '<p class="muted">Loading result…</p>');
+    try { cur = await api('/attempts/' + id); } catch (e) { return showError('home', e, "go('home')"); }
+  }
+  review ? renderReview(review) : renderResult();
 }
 function renderResult() {
   const a = cur, p = pct(+a.score, +a.max_score), C = 2 * Math.PI * 52;
@@ -682,7 +731,7 @@ function renderResult() {
       <span class="muted">${v.correct} right · ${v.wrong} wrong · ${v.skipped} skipped · <b style="color:var(--ink)">${v.score}/${v.total * a.config.marks_per_q}</b></span></div>
       <div class="seg" title="correct / wrong / skipped"><i class="c" style="width:${pct(v.correct, v.total)}%"></i><i class="w" style="width:${pct(v.wrong, v.total)}%"></i><i class="s" style="width:${pct(v.skipped, v.total)}%"></i></div></div>`).join('')}</div>
     ${topicTable(a)}
-    <div class="row"><button class="btn" onclick="renderReview('all')">Review answers</button><button class="btn ghost" onclick="renderReview('wrong')">Only wrong</button><button class="btn ghost" onclick="go('builder')">Take another test</button></div>`);
+    <div class="row"><button class="btn" onclick="to('/test/${a.id}/review/all')">Review answers</button><button class="btn ghost" onclick="to('/test/${a.id}/review/wrong')">Only wrong</button><button class="btn ghost" onclick="go('builder')">Take another test</button></div>`);
 }
 function topicTable(a) {
   const g = {}, target = a.config.duration_min ? a.config.duration_min * 60 / Math.max(a.total, 1) : 72;
@@ -701,8 +750,8 @@ function topicTable(a) {
 }
 function renderReview(f) {
   const items = cur.questions.map((q, i) => ({ q, i })).filter(({ q }) => f === 'all' || (f === 'wrong' && q.chosen !== null && q.chosen !== q.answer) || (f === 'skipped' && q.chosen === null));
-  shell('home', `<div class="row" style="margin-bottom:1rem"><button class="btn ghost" onclick="renderResult()">Back to result</button>
-    ${['all', 'wrong', 'skipped'].map(x => `<button class="chip" aria-pressed="${x === f}" onclick="renderReview('${x}')">${x[0].toUpperCase() + x.slice(1)}</button>`).join('')}</div>
+  shell('home', `<div class="row" style="margin-bottom:1rem"><button class="btn ghost" onclick="to('/test/${cur.id}')">Back to result</button>
+    ${['all', 'wrong', 'skipped'].map(x => `<button class="chip" aria-pressed="${x === f}" onclick="to('/test/${cur.id}/review/${x}')">${x[0].toUpperCase() + x.slice(1)}</button>`).join('')}</div>
     ${items.length ? items.map(({ q, i }) => `<div class="card rv ${q.chosen === null ? '' : q.chosen === q.answer ? 'ok' : 'no'}">
       <div class="qhead"><span>Q${i + 1} · ${esc(q.topic || q.subject)}${q.time ? ' · ' + Math.round(q.time) + 's' : ''}</span><span>${q.chosen === null ? 'Skipped' : q.chosen === q.answer ? 'Correct' : 'Wrong'}</span></div>
       <div class="qtext">${esc(q.text)}</div>
@@ -718,8 +767,8 @@ async function start() {
     AI = !!m.ai;
     SYL = await api('/syllabus');
   } catch (e) { /* offline: pages that need the syllabus will retry */ }
-  if (localStorage.getItem(KEY)) { try { ex = JSON.parse(localStorage.getItem(KEY)); } catch (e) { ex = null; } if (ex && ex.endAt) return runExam(); }
-  home();
+  if (localStorage.getItem(KEY)) { try { ex = JSON.parse(localStorage.getItem(KEY)); } catch (e) { ex = null; } if (ex && ex.endAt) { history.replaceState(null, '', '/exam'); return runExam(); } }
+  route();
 }
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => { });
 start();

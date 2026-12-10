@@ -454,3 +454,11 @@ def manifest():
 
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+def spa(full_path: str):
+    """Deep links such as /library/basic-science-and-maths/percentages load the same app shell."""
+    if full_path.startswith(("api/", "static/")) or "." in full_path.rsplit("/", 1)[-1]:
+        raise HTTPException(404)
+    return FileResponse("static/index.html", headers={"Cache-Control": "no-cache"})

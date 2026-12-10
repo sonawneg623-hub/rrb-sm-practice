@@ -75,3 +75,18 @@ A topic is only judged once it has at least 5 questions of data.
 2. A topic named in the title or file name (e.g. `..._Units_and_Measurements_Mock_Test_02.pdf`).
 3. A keyword guess from each question's text.
 4. If a Groq key is set, anything still untagged is tagged by AI automatically.
+
+## Page URLs (routing)
+Every screen has its own address, so refresh, back/forward and bookmarks all work:
+
+| URL | Screen |
+|---|---|
+| `/` | Home |
+| `/practice`, `/practice/topic`, `/practice/mock` | Practice builder (subject mode, topic mode, full-mock preset) |
+| `/analysis` | Weak areas and time management |
+| `/upload` | Upload a PDF |
+| `/library`, `/library/<subject>`, `/library/<subject>/<topic>` | Library drill-down, e.g. `/library/basic-science-and-maths/percentages` (`untagged` for untagged questions) |
+| `/test/<id>`, `/test/<id>/review/<all\|wrong\|skipped>` | A finished test's result and review |
+| `/exam` | The test in progress |
+
+While a test is running, the back button is blocked so you cannot leave it by accident.
