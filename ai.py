@@ -20,20 +20,54 @@ def enabled() -> bool:
     return bool(os.getenv("GROQ_API_KEY"))
 
 
+_model_override = None
+_PREFER = ("llama-3.3-70b", "llama-3.1-70b", "gpt-oss-120b", "gpt-oss-20b", "llama-3.1-8b", "llama")
+_SKIP = ("whisper", "guard", "tts", "vision-preview", "prompt-guard", "distil")
+
+
+def _pick_model(key: str, avoid: str):
+    """Ask Groq which models exist right now and choose a chat model (used if the default was retired)."""
+    r = httpx.get("https://api.groq.com/openai/v1/models", headers={"Authorization": f"Bearer {key}"}, timeout=20)
+    if r.status_code >= 400:
+        return None
+    ids = [m["id"] for m in r.json().get("data", []) if m.get("active", True)]
+    for pref in _PREFER:
+        for i in ids:
+            if pref in i and i != avoid and not any(x in i for x in _SKIP):
+                return i
+    return None
+
+
+def _json_from(content: str) -> dict:
+    content = re.sub(r"^```(?:json)?|```$", "", content.strip(), flags=re.M).strip()
+    try:
+        return json.loads(content)
+    except json.JSONDecodeError:
+        m = re.search(r"\{.*\}", content, re.S)
+        if m:
+            try:
+                return json.loads(m.group(0))
+            except json.JSONDecodeError:
+                pass
+    raise RuntimeError("Groq returned an answer the app could not read - try again")
+
+
 def _chat(system: str, user: str, max_tokens: int = 3500) -> dict:
+    global _model_override
     key = os.getenv("GROQ_API_KEY")
     if not key:
         raise RuntimeError("GROQ_API_KEY is not set on the server")
-    body = {
-        "model": os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
-        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-        "temperature": 0,
-        "max_tokens": max_tokens,
-        "response_format": {"type": "json_object"},
-    }
-    waited = 0.0
-    for _ in range(5):
-        r = httpx.post(URL, headers={"Authorization": f"Bearer {key}"}, json=body, timeout=60)
+    model = _model_override or os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+    json_mode, waited, switched = True, 0.0, False
+    for _ in range(7):
+        body = {"model": model, "temperature": 0, "max_tokens": max_tokens,
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+        if json_mode:
+            body["response_format"] = {"type": "json_object"}
+        try:
+            r = httpx.post(URL, headers={"Authorization": f"Bearer {key}"}, json=body, timeout=60)
+        except httpx.HTTPError as e:
+            raise RuntimeError(f"Could not reach Groq: {e}")
         if r.status_code == 429:  # free-tier rate limit: wait and retry
             wait = min(float(r.headers.get("retry-after", 6)), 20)
             waited += wait
@@ -41,13 +75,20 @@ def _chat(system: str, user: str, max_tokens: int = 3500) -> dict:
                 break
             time.sleep(wait)
             continue
+        if r.status_code in (401, 403):
+            raise RuntimeError("Groq rejected the API key - check GROQ_API_KEY")
         if r.status_code >= 400:
-            raise RuntimeError(f"Groq error {r.status_code}: {r.text[:200]}")
-        content = r.json()["choices"][0]["message"]["content"]
-        try:
-            return json.loads(content)
-        except json.JSONDecodeError:
-            raise RuntimeError("Groq returned malformed JSON - try again")
+            text = r.text.lower()
+            if json_mode and ("response_format" in text or "json" in text):
+                json_mode = False  # this model does not support JSON mode: ask in plain text
+                continue
+            if not switched and ("model" in text or r.status_code == 404):
+                alt = _pick_model(key, model)  # default model retired? choose one that exists
+                if alt:
+                    model, _model_override, switched = alt, alt, True
+                    continue
+            raise RuntimeError(f"Groq error {r.status_code}: {r.text[:300]}")
+        return _json_from(r.json()["choices"][0]["message"]["content"])
     raise RuntimeError("Groq free tier is rate-limiting you. Wait a minute and try again.")
 
 

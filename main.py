@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 import ai
 import db
 from pdf_parser import extract_text, parse_pdf
-from syllabus import PATTERN, SYLLABUS, guess_topic
+from syllabus import PATTERN, SYLLABUS, guess_topic, topic_from_title
 
 app = FastAPI(title="RRB Station Master Practice")
 
@@ -78,16 +78,28 @@ def syllabus():
 
 @app.post("/api/parse", dependencies=[Depends(require_auth)])
 def parse(file: UploadFile = File(...), subject: str = Form(""), topic: str = Form(""),
-          want_chunks: bool = Form(False)):
+          title: str = Form(""), want_chunks: bool = Form(False)):
     data = file.file.read()
     if len(data) > MAX_PDF_MB * 1024 * 1024:
         raise HTTPException(413, f"PDF is larger than {MAX_PDF_MB} MB")
     if not data.startswith(b"%PDF"):
         raise HTTPException(400, "That file is not a PDF")
     questions, message, raw = parse_pdf(data)
-    for q in questions:  # topic: the one you picked, else a keyword guess
-        q["topic"] = topic or guess_topic(subject, q["text"] + " " + " ".join(q["options"]))
-    out = {"questions": questions, "message": message, "raw": raw}
+    # topic: the one you picked > a topic named in the title / file name > a keyword guess per question
+    hint = None if topic else topic_from_title(subject, f"{title} {file.filename or ''}")
+    by_kw = 0
+    for q in questions:
+        if topic or hint:
+            q["topic"] = topic or hint
+        else:
+            q["topic"] = guess_topic(subject, q["text"] + " " + " ".join(q["options"]))
+            by_kw += q["topic"] is not None
+    note = ""
+    if hint:
+        note = f' Topic "{hint}" was taken from the file name.'
+    elif not topic and questions:
+        note = f" Topics guessed from the question text: {by_kw} of {len(questions)} (the rest are Untagged)."
+    out = {"questions": questions, "message": (message or "") + note, "raw": raw}
     if want_chunks:
         text, _ = extract_text(data)
         out["chunks"] = ai.chunk_text(text)
@@ -252,11 +264,12 @@ class SubmitIn(BaseModel):
     marks_per_q: float = 1
     negative: float = Field(0, ge=0)
     duration_min: int = 0
+    times: dict[str, float] | None = None   # seconds spent on each question
 
 
 @app.post("/api/exam/submit", dependencies=[Depends(require_auth)])
 def submit_exam(body: SubmitIn):
-    qs = {q["id"]: q for q in db.by_ids("questions", "id,subject,answer", body.question_ids)}
+    qs = {q["id"]: q for q in db.by_ids("questions", "id,subject,topic,answer", body.question_ids)}
     per = defaultdict(lambda: {"total": 0, "correct": 0, "wrong": 0, "skipped": 0, "score": 0.0})
     review, correct, wrong, skipped = [], 0, 0, 0
     for qid in body.question_ids:
@@ -277,7 +290,9 @@ def submit_exam(body: SubmitIn):
             wrong += 1
             s["wrong"] += 1
             s["score"] -= body.negative
-        review.append({"id": qid, "chosen": chosen, "correct": q["answer"]})
+        t = None if body.times is None else round(min(max(body.times.get(qid, 0), 0), 3600), 1)
+        review.append({"id": qid, "chosen": chosen, "correct": q["answer"], "subject": q["subject"],
+                       "topic": q.get("topic") or "", "time": t})
     total = correct + wrong + skipped
     score = round(correct * body.marks_per_q - wrong * body.negative, 2)
     for s in per.values():
@@ -311,9 +326,114 @@ def attempt(attempt_id: str):
     qs = {q["id"]: q for q in db.by_ids("questions", "id,subject,topic,qno,text,options,answer,explanation",
                                          [r["id"] for r in a["review"]])}
     a["questions"] = [
-        {**qs[r["id"]], "chosen": r["chosen"]} for r in a["review"] if r["id"] in qs
+        {**qs[r["id"]], "chosen": r["chosen"], "time": r.get("time")} for r in a["review"] if r["id"] in qs
     ]
     return a
+
+
+# ---------- analysis: weak areas and time management ----------
+MIN_N = 5          # need at least this many answered/seen questions before judging a topic
+DEFAULT_TARGET = 72  # seconds per question in the real CBT (120 min / 100 questions)
+
+
+def _bucket():
+    return {"n": 0, "correct": 0, "wrong": 0, "skipped": 0, "unreached": 0, "t": 0.0, "tn": 0, "target": 0.0}
+
+
+def _finish(b):
+    att = b["correct"] + b["wrong"]
+    return {
+        "n": b["n"], "correct": b["correct"], "wrong": b["wrong"], "skipped": b["skipped"], "unreached": b["unreached"],
+        "mastery": round(100 * b["correct"] / b["n"], 1) if b["n"] else 0,
+        "accuracy": round(100 * b["correct"] / att, 1) if att else None,
+        "skip_rate": round(100 * b["skipped"] / b["n"], 1) if b["n"] else 0,
+        "avg_time": round(b["t"] / b["tn"], 1) if b["tn"] else None,
+        "target_time": round(b["target"] / b["tn"], 1) if b["tn"] else None,
+        "pace": round(b["t"] / b["target"], 2) if b["target"] else None,   # >1 = slower than the exam allows
+    }
+
+
+def _reasons(x):
+    r = []
+    att = x["correct"] + x["wrong"]
+    if x["accuracy"] is not None and att >= 3 and x["accuracy"] < 50:
+        r.append(f"Low accuracy: {x['accuracy']}% ({x['correct']} of {att} attempted)")
+    if x["skip_rate"] >= 25:
+        r.append(f"Skipped {x['skip_rate']}% of these questions - revise the concept or build speed")
+    if x["pace"] and x["pace"] > 1.4:
+        r.append(f"Slow: {x['avg_time']}s per question, about {x['target_time']}s is available")
+    if x["pace"] and x["pace"] < 0.55 and x["accuracy"] is not None and x["accuracy"] < 60:
+        r.append(f"Rushing: {x['avg_time']}s per question but only {x['accuracy']}% correct - read each question carefully")
+    if x["n"] and x["wrong"] / x["n"] >= 0.35:
+        r.append(f"{x['wrong']} wrong answers cost negative marks - skip when you are unsure")
+    return r
+
+
+@app.get("/api/analytics", dependencies=[Depends(require_auth)])
+def analytics():
+    atts = (db.sb().table("attempts").select("id,created_at,config,total,review")
+            .order("created_at", desc=True).limit(200).execute().data)
+    bank = db.all_rows("questions", "id,subject,topic,answer")
+    tag = {q["id"]: (q["subject"], q["topic"] or "") for q in bank}
+    avail = defaultdict(int)
+    for q in bank:
+        if q["answer"] is not None:
+            avail[(q["subject"], q["topic"] or "")] += 1
+    topics, subjects, overall = defaultdict(_bucket), defaultdict(_bucket), _bucket()
+    for a in atts:
+        total = max(a.get("total") or len(a["review"]) or 1, 1)
+        target = ((a.get("config") or {}).get("duration_min") or 0) * 60 / total or DEFAULT_TARGET
+        for r in a["review"]:
+            subj, top = r.get("subject"), r.get("topic")
+            if subj is None:                      # older attempts: use the question's current tags
+                st = tag.get(r["id"])
+                if not st:
+                    continue
+                subj, top = st
+            t = r.get("time")
+            for b in (topics[(subj, top or "")], subjects[subj], overall):
+                b["n"] += 1
+                if r.get("chosen") is None:
+                    b["skipped"] += 1
+                    if t is not None and t <= 0:
+                        b["unreached"] += 1       # never opened: usually means time ran out
+                elif r["chosen"] == r.get("correct"):
+                    b["correct"] += 1
+                else:
+                    b["wrong"] += 1
+                if t is not None and t > 0:
+                    b["t"] += t; b["tn"] += 1; b["target"] += target
+    ov = _finish(overall)
+    tops = []
+    for (sub, top), b in topics.items():
+        x = _finish(b)
+        x.update(subject=sub, topic=top, available=avail.get((sub, top), 0), enough=b["n"] >= MIN_N)
+        x["reasons"] = _reasons(x) if x["enough"] else []
+        x["priority"] = round((100 - x["mastery"]) + (10 if x["pace"] and x["pace"] > 1.4 else 0)
+                              + (5 if x["skip_rate"] >= 25 else 0), 1) if x["enough"] else None
+        tops.append(x)
+    tops.sort(key=lambda x: (x["priority"] is None, -(x["priority"] or 0), -x["n"]))
+    focus = [i for i, x in enumerate(tops) if x["enough"] and (x["mastery"] < 70 or x["reasons"])][:3]
+    subs = []
+    for sub, b in subjects.items():
+        x = _finish(b); x["subject"] = sub; subs.append(x)
+    subs.sort(key=lambda x: x["mastery"])
+    tips = []
+    if ov["pace"] and ov["pace"] > 1.15:
+        tips.append(f"You take {ov['avg_time']}s per question on average but the exam allows about {ov['target_time']}s. "
+                    f"Move on after ~{int(ov['target_time'] * 1.3)}s and come back if time is left.")
+    if ov["n"] and ov["unreached"] / ov["n"] > 0.05:
+        tips.append(f"{round(100 * ov['unreached'] / ov['n'])}% of questions were never opened, which suggests time ran out. "
+                    "Do your strongest sections first and skim the paper before spending long on one question.")
+    timed = [x for x in subs if x["avg_time"]]
+    if timed:
+        slow = max(timed, key=lambda x: x["pace"] or 0)
+        if slow["pace"] and slow["pace"] > 1.1:
+            tips.append(f"{slow['subject']} is your slowest subject ({slow['avg_time']}s per question, target {slow['target_time']}s).")
+    if ov["n"] and ov["wrong"] / ov["n"] >= 0.3:
+        tips.append("Many wrong answers: with 1/3 negative marking, guessing between 4 options is a losing bet unless you can eliminate two.")
+    return {"tests": len(atts), "min_n": MIN_N, "overall": ov, "subjects": subs, "topics": tops, "focus": focus,
+            "tips": tips, "has_time": ov["avg_time"] is not None}
 
 
 # ---------- PWA shell ----------

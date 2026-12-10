@@ -63,3 +63,15 @@ helps when a layout isn't recognised.
 - Optional `Solution: ...` after the answer is saved as the explanation.
 - Scanned (image) PDFs have no text - OCR them first. Diagrams/figures are not extracted.
 - Hindi/bilingual PDFs: question text comes through, but check the preview before saving.
+
+## Weak-area analysis and time management
+Open the **Analysis** tab. After a few tests it ranks your topics by how much focus they need and tells you why
+(low accuracy, many skipped, too slow for the ~72 s per question the real exam allows, or rushing).
+Time per question is recorded from the first test taken after this update; older tests still count for accuracy.
+A topic is only judged once it has at least 5 questions of data.
+
+## How topics are detected on upload
+1. The topic you pick, if any.
+2. A topic named in the title or file name (e.g. `..._Units_and_Measurements_Mock_Test_02.pdf`).
+3. A keyword guess from each question's text.
+4. If a Groq key is set, anything still untagged is tagged by AI automatically.

@@ -30,9 +30,9 @@ SYLLABUS = {
         "Geometry & Trigonometry": ["triangle", "circle", "angle", "parallel", "tangent", "chord", "sin", "cos", "tan", "trigonometr", "polygon", "congruent", "similar"],
         "Mensuration (Area & Volume)": ["area", "volume", "perimeter", "cylinder", "cone", "sphere", "cube", "cuboid", "rectangle", "surface area", "circumference"],
         "Probability & Statistics": ["probability", "dice", "coin", "median", "mode", "standard deviation", "variance", "statistics"],
-        "Units & Measurements": ["unit of", "si unit", "measurement", "dimension", "vernier", "screw gauge", "least count"],
-        "Mass, Weight & Density": ["density", "mass", "weight", "buoyan", "archimedes", "specific gravity"],
-        "Work, Power & Energy": ["power developed", "work done", "joule", "watt", "horsepower", "energy", "potential energy"],
+        "Units & Measurements": ["unit of", "si unit", "units", "measurement", "measure", "dimension", "vernier", "screw gauge", "least count", "metre", "meter", "kilogram", "convert", "conversion", "cgs", "mks", "scalar", "vector", "physical quantity", "significant figure"],
+        "Mass, Weight & Density": ["density", "mass", "weight", "buoyan", "archimedes", "specific gravity", "kg/m", "g/cm", "newton", "gravity", "float", "sink"],
+        "Work, Power & Energy": ["power developed", "work done", "joule", "watt", "horsepower", "energy", "potential energy", "lifts", "power of an engine", "power of a motor", "kwh", "kilowatt"],
         "Kinetic Energy": ["kinetic energy", "momentum", "collision"],
         "Friction": ["friction", "coefficient of friction", "rough surface", "inclined plane"],
         "Speed, Velocity & Relative Velocity": ["velocity", "acceleration", "relative velocity", "displacement", "projectile", "free fall", "m/s"],
@@ -95,4 +95,29 @@ def guess_topic(subject: str, text: str):
                 score += 2 if len(w) > 6 else 1
         if score > best_score:
             best, best_score = topic, score
+    return best
+
+
+_STOP = {"and", "the", "of", "a", "in", "to", "for", "mock", "test", "set", "part", "practice", "paper", "rrb", "station", "master", "pdf"}
+
+
+def _stem(w: str) -> str:
+    return w[:-1] if len(w) > 3 and w.endswith("s") else w
+
+
+def _tokens(text: str):
+    text = text.lower().replace("&", " and ")
+    return [_stem(t) for t in re.findall(r"[a-z0-9]+", text)]
+
+
+def topic_from_title(subject: str, title: str):
+    """If the PDF's title / file name names a topic ("Units_and_Measurements_Mock_Test_02"),
+    return that topic. Needs every significant word of the topic name; the longest topic wins."""
+    topics = SYLLABUS.get(subject) or {}
+    have = set(_tokens(title))
+    best, best_n = None, 0
+    for topic in topics:
+        need = [t for t in _tokens(topic) if t not in _STOP]
+        if need and all(t in have for t in need) and len(need) > best_n:
+            best, best_n = topic, len(need)
     return best

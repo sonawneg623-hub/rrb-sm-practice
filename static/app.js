@@ -10,6 +10,7 @@ const ICONS = {
   test: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/>',
   upload: '<path d="M12 16V4M6 10l6-6 6 6M4 20h16"/>',
   library: '<path d="M4 4h4v16H4zM10 4h4v16h-4zM16 6l4-1 3 15-4 1z"/>',
+  chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
 };
 const ic = n => `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]}</svg>`;
@@ -42,7 +43,7 @@ const ord = s => { const i = SYL.findIndex(x => x.subject === s); return i < 0 ?
 async function ensureSyl() { if (!SYL.length) SYL = await api('/syllabus'); }
 
 function shell(active, inner) {
-  const tabs = [['home', 'Home', 'home'], ['builder', 'Practice', 'test'], ['upload', 'Upload', 'upload'], ['library', 'Library', 'library']];
+  const tabs = [['home', 'Home', 'home'], ['builder', 'Practice', 'test'], ['analysis', 'Analysis', 'chart'], ['upload', 'Upload', 'upload'], ['library', 'Library', 'library']];
   app.innerHTML = `<div class="app">
     <nav class="nav" aria-label="Main"><div class="brand"><span class="lamp"></span><span>SM Practice<small>RRB CEN 08/2026</small></span></div>
       ${tabs.map(([k, n, i]) => `<button ${k === active ? 'aria-current="page"' : ''} onclick="go('${k}')">${ic(i)}<span>${n}</span></button>`).join('')}</nav>
@@ -52,7 +53,7 @@ function showError(active, e, retry) {
   if (e && e.message === 'Login required') return;
   shell(active, `<div class="banner" role="alert"><b>Something went wrong.</b><br>${esc(e && e.message || e)}</div><button class="btn" onclick="${retry}">Try again</button>`);
 }
-function go(v) { clearInterval(timer); ({ home, builder, upload, library })[v](); window.scrollTo(0, 0); }
+function go(v) { clearInterval(timer); ({ home, builder, analysis, upload, library })[v](); window.scrollTo(0, 0); }
 
 // ---------- login ----------
 function showLogin() {
@@ -75,7 +76,7 @@ function trendSvg(list) {
 }
 async function home() {
   shell('home', '<p class="muted">Loading…</p>');
-  let list; try { list = await api('/attempts'); } catch (e) { return showError('home', e, "go('home')"); }
+  let list, A = null; try { [list, A] = await Promise.all([api('/attempts'), api('/analytics').catch(() => null)]); } catch (e) { return showError('home', e, "go('home')"); }
   const n = list.length, saved = localStorage.getItem(KEY);
   const pcts = list.map(a => pct(+a.score, +a.max_score));
   const avg = n ? Math.round(pcts.reduce((a, b) => a + b, 0) / n * 10) / 10 : 0;
@@ -99,6 +100,8 @@ async function home() {
     ${n ? `<div class="grid2 wide">
       <div class="card"><h2>Score trend</h2>${trendSvg(list)}</div>
       <div class="card"><h2>Weakest subjects first</h2>${subs.length ? subs.map(([s, p]) => `<div class="brow"><span>${esc(s)}</span><div class="track"><i class="${tone(p)}" style="width:${p}%"></i></div><b>${p}%</b></div>`).join('') : '<p class="muted small">No data yet.</p>'}</div></div>` : ''}
+    ${A && A.focus.length ? `<div class="card"><div class="row"><h2 class="grow" style="margin:0">Focus on these next</h2><button class="btn sm ghost" onclick="go('analysis')">Full analysis</button></div>
+      ${A.focus.map(i => A.topics[i]).map(t => `<div class="arow"><div class="grow"><b>${esc(t.topic || 'Untagged')}</b><div class="muted small">${esc(t.reasons[0] || t.mastery + '% correct')}</div></div><div class="amast"><div class="track"><i class="${masteryTone(t.mastery)}" style="width:${t.mastery}%"></i></div><b>${t.mastery}%</b></div></div>`).join('')}</div>` : ''}
     <div class="card" id="hist"></div>`);
   hist.all = list; renderHistory();
 }
@@ -137,6 +140,74 @@ function renderHistory() {
       : `<p class="muted">No tests yet. Upload a question PDF, then start a test.</p><button class="btn" onclick="go('upload')">Upload a PDF</button>`}`;
 }
 
+// ---------- analysis: weak areas + time management ----------
+const an = { data: null, subject: '' };
+const masteryTone = m => m < 40 ? 'lo' : m < 70 ? 'mid' : 'hi';
+function flagsOf(x) {
+  const f = [];
+  if (x.pace && x.pace > 1.4) f.push(['Slow', 'bad']);
+  if (x.pace && x.pace < 0.55 && x.accuracy !== null && x.accuracy < 60) f.push(['Rushing', 'warn']);
+  if (x.skip_rate >= 25) f.push(['Many skipped', 'warn']);
+  return f.map(([t, k]) => `<span class="badge ${k}">${t}</span>`).join('');
+}
+async function analysis() {
+  shell('analysis', '<h1>Analysis</h1><p class="muted">Crunching your tests…</p>');
+  try { an.data = await api('/analytics'); } catch (e) { return showError('analysis', e, "go('analysis')"); }
+  an.subject = ''; renderAnalysis();
+}
+function renderAnalysis() {
+  const d = an.data, o = d.overall;
+  if (!d.tests || !o.n) return shell('analysis', `<h1>Analysis</h1><div class="card"><p class="muted">Take a test and your weak topics, accuracy and time per question will show up here.</p><button class="btn" onclick="go('builder')">Start practising</button></div>`);
+  const subs = [...new Set(d.topics.map(t => t.subject))].sort((a, b) => ord(a) - ord(b));
+  const focus = d.focus.map(i => ({ ...d.topics[i], i }));
+  const list = d.topics.map((t, i) => ({ ...t, i })).filter(t => !an.subject || t.subject === an.subject);
+  const pace = o.pace ? (o.pace > 1.15 ? `${o.avg_time}s <span class="muted small">vs ${o.target_time}s</span>` : `${o.avg_time}s <span class="muted small">on pace</span>`) : '–';
+  shell('analysis', `<h1>Analysis</h1>
+    <p class="muted">Based on ${plural(d.tests, 'test')} · ${plural(o.n, 'question')} seen.</p>
+    <div class="stats">
+      <div class="stat"><b>${o.mastery}%</b><span>answered correctly</span></div>
+      <div class="stat"><b>${o.accuracy ?? '–'}${o.accuracy !== null ? '%' : ''}</b><span>accuracy when attempted</span></div>
+      <div class="stat"><b>${o.skip_rate}%</b><span>left unanswered</span></div>
+      <div class="stat"><b>${pace}</b><span>time per question</span></div></div>
+
+    <div class="card"><div class="row"><h2 class="grow" style="margin:0">Focus on these first</h2>
+      ${focus.some(f => f.available) ? `<button class="btn amber" onclick="anPracticeFocus()">Practise all ${focus.length}</button>` : ''}</div>
+      ${focus.length ? focus.map(f => `<div class="focus">
+        <div class="grow"><b>${esc(f.topic || 'Untagged')}</b> <span class="muted small">· ${esc(f.subject)}</span>
+          <div class="track" style="margin:.45rem 0"><i class="${masteryTone(f.mastery)}" style="width:${Math.max(f.mastery, 3)}%"></i></div>
+          <div class="muted small">${f.mastery}% correct · ${plural(f.n, 'question')} seen</div>
+          <ul class="why">${f.reasons.map(r => `<li>${esc(r)}</li>`).join('')}</ul></div>
+        <button class="btn sm ghost" onclick="anPractice(${f.i})" ${f.available ? '' : 'disabled'}>${f.available ? 'Practise ' + Math.min(10, f.available) : 'No questions'}</button></div>`).join('')
+      : `<p class="muted" style="margin-top:.6rem">${d.topics.some(t => t.enough) ? 'No weak topics right now — keep taking mixed tests.' : `Not enough data yet. A topic needs at least ${d.min_n} answered questions before it can be judged.`}</p>`}</div>
+
+    <div class="card"><h2>Time management</h2>
+      ${d.has_time ? '' : '<p class="muted small">Time per question is recorded from your next test onwards.</p>'}
+      ${d.tips.length ? `<ul class="why tips">${d.tips.map(t => `<li>${esc(t)}</li>`).join('')}</ul>` : (d.has_time ? '<p class="muted">Your pace looks fine. Keep an eye on slow topics below.</p>' : '')}
+      ${d.subjects.filter(x => x.avg_time).map(x => { const w = Math.min(x.pace, 2) / 2 * 100; return `<div class="paceRow"><div class="row"><b>${esc(x.subject)}</b><span class="muted small">${x.avg_time}s avg · ${x.target_time}s available</span></div>
+        <div class="pacebar"><i class="${x.pace > 1.15 ? 'lo' : 'hi'}" style="width:${w}%"></i><u title="time available"></u></div></div>`; }).join('')}
+    </div>
+
+    <div class="card"><h2>All topics</h2>
+      <div class="day-chips" style="margin-bottom:.7rem"><button class="chip" aria-pressed="${!an.subject}" onclick="an.subject='';renderAnalysis()">All subjects</button>
+        ${subs.map(sb => `<button class="chip" aria-pressed="${an.subject === sb}" onclick="an.subject='${esc(sb).replace(/'/g, '')}';renderAnalysis()">${esc(sb)}</button>`).join('')}</div>
+      ${list.map(t => `<div class="arow ${t.enough ? '' : 'dim'}"><div class="grow"><b>${esc(t.topic || 'Untagged')}</b>
+        <div class="muted small">${t.enough ? `${t.correct} right · ${t.wrong} wrong · ${t.skipped} skipped${t.avg_time ? ` · ${t.avg_time}s avg` : ''}` : `${t.n} of ${d.min_n} questions needed`}</div>
+        ${t.enough ? `<div class="flags">${flagsOf(t)}</div>` : ''}</div>
+        <div class="amast"><div class="track"><i class="${masteryTone(t.mastery)}" style="width:${t.mastery}%"></i></div><b>${t.mastery}%</b></div></div>`).join('') || '<p class="muted">No topics for this subject yet.</p>'}
+    </div>`);
+}
+function anPractice(i) {
+  const t = an.data.topics[i], n = Math.min(10, t.available);
+  if (!n) return toast('No questions with answers in this topic yet');
+  launch({ topic_picks: [{ subject: t.subject, topic: t.topic, n }], paper_ids: [], shuffle: true }, Math.max(5, Math.round(n * 1.2)), (t.topic || 'Untagged') + ' practice');
+}
+function anPracticeFocus() {
+  const picks = an.data.focus.map(i => an.data.topics[i]).filter(t => t.available).map(t => ({ subject: t.subject, topic: t.topic, n: Math.min(8, t.available) }));
+  if (!picks.length) return toast('No questions available for these topics yet');
+  const n = picks.reduce((a, p) => a + p.n, 0);
+  launch({ topic_picks: picks, paper_ids: [], shuffle: true }, Math.max(5, Math.round(n * 1.2)), 'Weak-area practice');
+}
+
 // ---------- upload ----------
 async function upload() {
   parsed = null;
@@ -170,13 +241,14 @@ async function doParse() {
   const f = $('#f').files[0];
   if (!f) return banner('Choose a PDF first.');
   banner('');
-  const fd = new FormData(); fd.append('file', f); fd.append('subject', $('#s').value); fd.append('topic', $('#tp').value);
+  const fd = new FormData(); fd.append('file', f); fd.append('subject', $('#s').value); fd.append('topic', $('#tp').value); fd.append('title', $('#t').value.trim());
   const b = $('#pb'); b.disabled = true; b.textContent = 'Reading PDF…';
   try {
     const r = await api('/parse', { method: 'POST', body: fd });
     const subj = $('#s').value;
     parsed = { title: $('#t').value.trim() || f.name.replace(/\.pdf$/i, ''), message: r.message, raw: r.raw, filter: 'all', qs: r.questions.map(q => newQ(q, subj, null)) };
     renderPreview();
+    if (AI && parsed.qs.some(q => !q.topic)) aiTopics();   // fill the gaps automatically when AI is on
   } catch (e) { banner(e.message); }
   b.disabled = false; b.textContent = 'Extract questions';
 }
@@ -453,8 +525,18 @@ function persist() { try { localStorage.setItem(KEY, JSON.stringify(ex)); } catc
 function resume() { try { ex = JSON.parse(localStorage.getItem(KEY)); runExam(); } catch (e) { discard(); } }
 function discard() { localStorage.removeItem(KEY); ex = null; home(); }
 let tstate = { status: 'submitting', msg: '', id: null }, autoBusy = false;
+function flushTime(upTo = Date.now()) {
+  if (!ex || !ex.lastId || !ex.lastAt) return;
+  const dt = Math.min(Math.max((upTo - ex.lastAt) / 1000, 0), 240);   // ignore long idle gaps
+  ex.times = ex.times || {}; ex.times[ex.lastId] = (ex.times[ex.lastId] || 0) + dt; ex.lastAt = upTo;
+}
+document.addEventListener('visibilitychange', () => {
+  if (!ex || ex.locked) return;
+  if (document.hidden) { flushTime(); ex.lastAt = null; persist(); } else ex.lastAt = Date.now();
+});
 function runExam() {
   clearInterval(timer);
+  if (ex) ex.lastAt = Date.now();                                   // time spent away is not counted
   if (ex.locked || ex.endAt - Date.now() <= 0) return timeUp(); // time already over (e.g. page was reopened)
   renderExam(); timer = setInterval(tick, 1000); tick();
 }
@@ -467,6 +549,7 @@ function tick() {
 // Time is up: lock everything, submit automatically, then let the person open the result.
 function timeUp() {
   clearInterval(timer);
+  flushTime(Math.min(Date.now(), ex.endAt)); ex.lastId = null;
   ex.locked = true; ex.pal = false; persist();
   tstate = { status: 'submitting', msg: '', id: null };
   renderExam();
@@ -476,7 +559,7 @@ async function autoSubmit() {
   if (autoBusy) return; autoBusy = true;
   tstate = { status: 'submitting', msg: '', id: null }; paintTimeDlg();
   try {
-    const r = await post('/exam/submit', { question_ids: ex.questions.map(q => q.id), answers: ex.answers, time_taken: ex.duration_min * 60, title: ex.title, marks_per_q: ex.marks_per_q, negative: ex.negative, duration_min: ex.duration_min });
+    const r = await post('/exam/submit', { question_ids: ex.questions.map(q => q.id), answers: ex.answers, time_taken: ex.duration_min * 60, title: ex.title, marks_per_q: ex.marks_per_q, negative: ex.negative, duration_min: ex.duration_min, times: ex.times || {} });
     localStorage.removeItem(KEY); tstate = { status: 'ready', msg: '', id: r.id };
   } catch (e) {
     if (e.message === 'Login required') { autoBusy = false; return; }
@@ -503,6 +586,7 @@ function showResult() { const id = tstate.id; ex = null; $('#tdlg')?.close(); op
 const qStatus = i => { const id = ex.questions[i].id, a = ex.answers[id] !== undefined, m = ex.marked[id]; return a && m ? 'am' : m ? 'mr' : a ? 'an' : ex.visited[id] ? 'na' : 'nv'; };
 function renderExam() {
   const q = ex.questions[ex.cur]; ex.visited[q.id] = 1;
+  if (!ex.locked) { flushTime(); ex.lastId = q.id; if (!ex.lastAt) ex.lastAt = Date.now(); }
   const subs = [...new Set(ex.questions.map(x => x.subject))], sel = ex.answers[q.id];
   const c = { an: 0, na: 0, nv: 0, mr: 0, am: 0 }; ex.questions.forEach((_, i) => c[qStatus(i)]++);
   const done = Object.keys(ex.answers).length, n = ex.questions.length, last = ex.cur === n - 1;
@@ -567,10 +651,10 @@ document.addEventListener('keydown', e => {
 });
 async function submitExam() {
   if (ex.locked) return;
-  clearInterval(timer);
+  clearInterval(timer); flushTime();
   const used = Math.min(ex.duration_min * 60, Math.round((Date.now() - ex.startedAt) / 1000));
   try {
-    const r = await post('/exam/submit', { question_ids: ex.questions.map(q => q.id), answers: ex.answers, time_taken: used, title: ex.title, marks_per_q: ex.marks_per_q, negative: ex.negative, duration_min: ex.duration_min });
+    const r = await post('/exam/submit', { question_ids: ex.questions.map(q => q.id), answers: ex.answers, time_taken: used, title: ex.title, marks_per_q: ex.marks_per_q, negative: ex.negative, duration_min: ex.duration_min, times: ex.times || {} });
     localStorage.removeItem(KEY); ex = null; openAttempt(r.id);
   } catch (e) { if (e.message === 'Login required') return; ex.failed = true; renderExam(); clearInterval(timer); }
 }
@@ -597,14 +681,30 @@ function renderResult() {
     <div class="card"><h2>By subject</h2>${Object.entries(a.per_subject).map(([s, v]) => `<div class="srow"><div class="row"><b>${esc(s)}</b>
       <span class="muted">${v.correct} right · ${v.wrong} wrong · ${v.skipped} skipped · <b style="color:var(--ink)">${v.score}/${v.total * a.config.marks_per_q}</b></span></div>
       <div class="seg" title="correct / wrong / skipped"><i class="c" style="width:${pct(v.correct, v.total)}%"></i><i class="w" style="width:${pct(v.wrong, v.total)}%"></i><i class="s" style="width:${pct(v.skipped, v.total)}%"></i></div></div>`).join('')}</div>
+    ${topicTable(a)}
     <div class="row"><button class="btn" onclick="renderReview('all')">Review answers</button><button class="btn ghost" onclick="renderReview('wrong')">Only wrong</button><button class="btn ghost" onclick="go('builder')">Take another test</button></div>`);
+}
+function topicTable(a) {
+  const g = {}, target = a.config.duration_min ? a.config.duration_min * 60 / Math.max(a.total, 1) : 72;
+  a.questions.forEach(q => {
+    const k = q.topic || q.subject, o = g[k] || (g[k] = { c: 0, w: 0, s: 0, t: 0, tn: 0 });
+    q.chosen === null ? o.s++ : q.chosen === q.answer ? o.c++ : o.w++;
+    if (q.time) { o.t += q.time; o.tn++; }
+  });
+  const rows = Object.entries(g).sort((x, y) => (y[1].w + y[1].s) / (y[1].c + y[1].w + y[1].s) - (x[1].w + x[1].s) / (x[1].c + x[1].w + x[1].s));
+  if (!rows.length) return '';
+  return `<div class="card"><h2>By topic <span class="muted small" style="font-weight:400">· weakest first</span></h2>
+    ${rows.map(([k, o]) => { const n = o.c + o.w + o.s, avg = o.tn ? Math.round(o.t / o.tn) : null, slow = avg && avg > target * 1.4;
+      return `<div class="srow"><div class="row"><b>${esc(k)}</b><span class="muted">${o.c}/${n} right${avg ? ` · ${avg}s avg${slow ? ' <span class="badge bad">slow</span>' : ''}` : ''}</span></div>
+      <div class="seg"><i class="c" style="width:${pct(o.c, n)}%"></i><i class="w" style="width:${pct(o.w, n)}%"></i><i class="s" style="width:${pct(o.s, n)}%"></i></div></div>`; }).join('')}
+    ${a.questions.some(q => q.time) ? `<p class="muted small" style="margin:.7rem 0 0">About ${Math.round(target)}s per question is available in the real exam.</p>` : ''}</div>`;
 }
 function renderReview(f) {
   const items = cur.questions.map((q, i) => ({ q, i })).filter(({ q }) => f === 'all' || (f === 'wrong' && q.chosen !== null && q.chosen !== q.answer) || (f === 'skipped' && q.chosen === null));
   shell('home', `<div class="row" style="margin-bottom:1rem"><button class="btn ghost" onclick="renderResult()">Back to result</button>
     ${['all', 'wrong', 'skipped'].map(x => `<button class="chip" aria-pressed="${x === f}" onclick="renderReview('${x}')">${x[0].toUpperCase() + x.slice(1)}</button>`).join('')}</div>
     ${items.length ? items.map(({ q, i }) => `<div class="card rv ${q.chosen === null ? '' : q.chosen === q.answer ? 'ok' : 'no'}">
-      <div class="qhead"><span>Q${i + 1} · ${esc(q.topic || q.subject)}</span><span>${q.chosen === null ? 'Skipped' : q.chosen === q.answer ? 'Correct' : 'Wrong'}</span></div>
+      <div class="qhead"><span>Q${i + 1} · ${esc(q.topic || q.subject)}${q.time ? ' · ' + Math.round(q.time) + 's' : ''}</span><span>${q.chosen === null ? 'Skipped' : q.chosen === q.answer ? 'Correct' : 'Wrong'}</span></div>
       <div class="qtext">${esc(q.text)}</div>
       ${q.options.map((o, k) => `<div class="ro ${k === q.answer ? 'right' : k === q.chosen ? 'wrongc' : ''}"><b>${L[k]}.</b> ${esc(o)}${k === q.answer ? ' ✓' : ''}${k === q.chosen && k !== q.answer ? ' (your answer)' : ''}</div>`).join('')}
       ${q.explanation ? `<div class="expl"><b>Solution:</b> ${esc(q.explanation)}</div>` : ''}</div>`).join('') : '<p class="muted">Nothing to show here.</p>'}`);
