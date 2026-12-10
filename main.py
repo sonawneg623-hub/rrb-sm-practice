@@ -165,6 +165,19 @@ def list_papers():
     return db.sb().table("papers").select("*").order("created_at", desc=True).execute().data
 
 
+@app.get("/api/library", dependencies=[Depends(require_auth)])
+def library():
+    """Question counts per (subject, topic, PDF) for the Library drill-down."""
+    papers = db.sb().table("papers").select("*").order("created_at", desc=True).execute().data
+    agg = defaultdict(lambda: [0, 0])
+    for q in db.all_rows("questions", "id,paper_id,subject,topic,answer"):
+        a = agg[(q["subject"], q["topic"] or "", q["paper_id"])]
+        a[0] += 1
+        a[1] += q["answer"] is not None
+    rows = [{"subject": s, "topic": t, "paper_id": p, "count": c, "answered": a} for (s, t, p), (c, a) in agg.items()]
+    return {"papers": papers, "rows": rows}
+
+
 @app.delete("/api/papers/{paper_id}", dependencies=[Depends(require_auth)])
 def delete_paper(paper_id: str):
     db.sb().table("papers").delete().eq("id", paper_id).execute()

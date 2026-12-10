@@ -305,3 +305,17 @@ label.chip { display: inline-flex; align-items: center; max-width: 100%; white-s
 .tc-foot { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
 @media (max-width: 640px) { .hist-tools { width: 100%; } .hist-tools input, .hist-tools select { flex: 1; } }
 .tcard .grow { flex: 1 1 auto; }
+
+/* library drill-down */
+.crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem .4rem; margin: -.2rem 0 .9rem; color: var(--muted); }
+.crumbs button { background: none; border: 0; padding: .35rem .55rem; border-radius: 8px; color: var(--primary); font-weight: 600; text-align: left; overflow-wrap: anywhere; }
+.crumbs button[aria-current="page"] { color: var(--ink); background: var(--soft); }
+.lcards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr)); gap: .8rem; }
+.lcard { display: flex; flex-direction: column; gap: .25rem; text-align: left; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 1rem 1.1rem; box-shadow: var(--shadow); min-width: 0; transition: border-color .12s, transform .12s; }
+.lcard:hover { border-color: var(--primary); } .lcard:active { transform: translateY(1px); }
+.lcard b { font-size: 1.05rem; overflow-wrap: anywhere; }
+.lcard.empty { background: var(--surface-2); box-shadow: none; } .lcard.empty b { color: var(--muted); }
+.pdf-row { display: flex; align-items: flex-start; gap: .75rem; padding: .8rem 0; border-bottom: 1px solid var(--line); }
+.pdf-row:last-child { border-bottom: 0; } .pdf-row .btn { flex: none; }
+@media (max-width: 520px) { .pdf-row { flex-direction: column; } }
+.pdf-row .grow { flex: 1 1 auto; min-width: 0; }

@@ -272,19 +272,77 @@ async function savePaper() {
   } catch (e) { banner('Could not save: ' + e.message); window.scrollTo(0, 0); }
 }
 
-// ---------- library ----------
+// ---------- library: subject > topic > PDFs ----------
+let lib = { data: null, subject: null, topic: null, subs: [], tops: [] };
 async function library() {
   shell('library', '<h1>Library</h1><p class="muted">Loading…</p>');
-  let ps; try { ps = await api('/papers'); } catch (e) { return showError('library', e, "go('library')"); }
-  shell('library', `<h1>Library</h1><div class="card">
-    ${ps.length ? ps.map(p => `<div class="list-item"><div class="grow"><b>${esc(p.title)}</b>
-      <div class="muted small">${p.n_questions} questions · added ${fmtDate(p.created_at)}</div></div>
-      <button class="btn sm danger" onclick="delPaper('${p.id}')">Delete</button></div>`).join('')
-      : '<p class="muted">Nothing here yet.</p><button class="btn" onclick="go(\'upload\')">Upload your first PDF</button>'}</div>`);
+  try { await ensureSyl(); lib.data = await api('/library'); } catch (e) { return showError('library', e, "go('library')"); }
+  lib.subject = null; lib.topic = null; renderLibrary();
 }
-async function delPaper(id) {
-  if (!confirm('Delete this paper and all its questions?')) return;
-  try { await api('/papers/' + id, { method: 'DELETE' }); library(); } catch (e) { toast(e.message); }
+async function libReload() {
+  try { lib.data = await api('/library'); } catch (e) { return showError('library', e, "go('library')"); }
+  renderLibrary();
+}
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const sumRows = rs => ({ q: rs.reduce((a, r) => a + r.count, 0), ans: rs.reduce((a, r) => a + r.answered, 0), pdfs: new Set(rs.map(r => r.paper_id)).size });
+function libSubject(i) { lib.subject = lib.subs[i]; lib.topic = null; renderLibrary(); window.scrollTo(0, 0); }
+function libTopic(i) { lib.topic = lib.tops[i]; renderLibrary(); window.scrollTo(0, 0); }
+function libUp(level) { if (level === 0) lib.subject = null; lib.topic = null; renderLibrary(); window.scrollTo(0, 0); }
+function renderLibrary() {
+  const { papers, rows } = lib.data, pmap = Object.fromEntries(papers.map(p => [p.id, p]));
+  if (!rows.length) return shell('library', `<h1>Library</h1><div class="card"><p class="muted">Nothing here yet. Upload a PDF and choose its subject and topic.</p><button class="btn" onclick="go('upload')">Upload your first PDF</button></div>`);
+  if (lib.subject && !rows.some(r => r.subject === lib.subject)) { lib.subject = null; lib.topic = null; }   // e.g. after deleting the last PDF
+  if (lib.topic !== null && !rows.some(r => r.subject === lib.subject && r.topic === lib.topic)) lib.topic = null;
+  const all = sumRows(rows);
+  const crumbs = `<nav class="crumbs" aria-label="Library path"><button onclick="libUp(0)" ${lib.subject ? '' : 'aria-current="page"'}>Library</button>
+    ${lib.subject ? `<span>›</span><button onclick="libUp(1)" ${lib.topic === null ? 'aria-current="page"' : ''}>${esc(lib.subject)}</button>` : ''}
+    ${lib.topic !== null ? `<span>›</span><button aria-current="page">${esc(lib.topic || 'Untagged')}</button>` : ''}</nav>`;
+  let body;
+  if (!lib.subject) {                                              // level 1: subjects
+    const names = [...new Set([...subjectsList(), ...rows.map(r => r.subject)])].sort((a, b) => ord(a) - ord(b));
+    lib.subs = names;
+    body = `<p class="muted">${plural(all.q, 'question')} in ${plural(all.pdfs, 'PDF')}. Choose a subject.</p>
+      <div class="lcards">${names.map((sub, i) => {
+      const rs = rows.filter(r => r.subject === sub), t = sumRows(rs), nt = new Set(rs.map(r => r.topic)).size;
+      return `<button class="lcard ${t.q ? '' : 'empty'}" onclick="libSubject(${i})"><b>${esc(sub)}</b>
+          <span>${t.q ? `${plural(t.q, 'question')} · ${plural(t.pdfs, 'PDF')}` : 'No questions yet'}</span>
+          <span class="muted small">${t.q ? plural(nt, 'topic') + ' with questions' : 'Upload a PDF for this subject'}</span></button>`;
+    }).join('')}</div>`;
+  } else if (lib.topic === null) {                                 // level 2: topics of the subject
+    const rs = rows.filter(r => r.subject === lib.subject), present = [...new Set(rs.map(r => r.topic))];
+    const known = topicsOf(lib.subject), tops = [...known.filter(t => present.includes(t)), ...present.filter(t => t && !known.includes(t)), ...(present.includes('') ? [''] : [])];
+    lib.tops = tops;
+    const t = sumRows(rs), missing = known.filter(x => !present.includes(x));
+    body = `<p class="muted">${plural(t.q, 'question')} in ${plural(t.pdfs, 'PDF')}. Choose a topic.</p>
+      <div class="lcards">${tops.map((tp, i) => {
+      const r2 = sumRows(rs.filter(r => r.topic === tp));
+      return `<button class="lcard" onclick="libTopic(${i})"><b>${esc(tp || 'Untagged')}</b><span>${plural(r2.q, 'question')} · ${plural(r2.pdfs, 'PDF')}</span>
+          ${r2.ans < r2.q ? `<span class="small" style="color:var(--red)">${r2.q - r2.ans} without an answer</span>` : '<span class="muted small">all have answers</span>'}</button>`;
+    }).join('')}</div>
+      ${missing.length ? `<details class="card raw" style="margin-top:1rem"><summary>Topics with no questions yet (${missing.length})</summary><div class="row" style="margin-top:.6rem">${missing.map(m => `<span class="chip">${esc(m)}</span>`).join('')}</div></details>` : ''}`;
+  } else {                                                         // level 3: PDFs in the topic
+    const rs = rows.filter(r => r.subject === lib.subject && r.topic === lib.topic), t = sumRows(rs);
+    body = `<div class="row" style="margin-bottom:.8rem"><p class="muted grow" style="margin:0">${plural(t.q, 'question')} in ${plural(t.pdfs, 'PDF')}.</p>
+        <button class="btn amber" onclick="libPractice()" ${t.ans ? '' : 'disabled'}>Practice ${Math.min(10, t.ans)} questions</button></div>
+      <div class="card">${rs.map(r => { const p = pmap[r.paper_id] || { title: 'Unknown PDF', n_questions: r.count, created_at: '' }; return `<div class="pdf-row">
+        <div class="grow"><b>${esc(p.title)}</b>
+          <div class="muted small"><b style="color:var(--ink)">${plural(r.count, 'question')}</b> in this topic${p.n_questions > r.count ? ` · ${p.n_questions} in the whole PDF` : ''}${p.created_at ? ' · added ' + fmtDate(p.created_at) : ''}</div>
+          ${r.answered < r.count ? `<div class="small" style="color:var(--red)">${r.count - r.answered} without an answer</div>` : ''}</div>
+        <button class="btn sm danger" onclick="libDelete('${r.paper_id}')">Delete PDF</button></div>`; }).join('')}</div>`;
+  }
+  shell('library', `<h1>Library</h1>${crumbs}${body}`);
+}
+function libPractice() {
+  const rs = lib.data.rows.filter(r => r.subject === lib.subject && r.topic === lib.topic), ans = sumRows(rs).ans;
+  if (!ans) return toast('No questions with answers here yet');
+  const n = Math.min(10, ans);
+  launch({ topic_picks: [{ subject: lib.subject, topic: lib.topic, n }], paper_ids: [], shuffle: true }, Math.max(5, Math.round(n * 1.2)), (lib.topic || 'Untagged') + ' practice');
+}
+async function libDelete(id) {
+  const p = lib.data.papers.find(x => x.id === id);
+  if (!confirm(`Delete "${p ? p.title : 'this PDF'}" and all ${p ? p.n_questions : ''} of its questions (in every subject and topic)?`)) return;
+  try { await api('/papers/' + id, { method: 'DELETE' }); } catch (e) { return toast(e.message); }
+  toast('PDF deleted'); libReload();
 }
 
 // ---------- practice builder ----------
@@ -366,7 +424,7 @@ async function launch(body, dur, title) {
   try {
     const r = await post('/exam/start', body);
     ex = {
-      questions: r.questions, answers: {}, marked: {}, visited: {}, cur: 0, marks_per_q: +$('#mk').value || 0, negative: +$('#neg').value || 0,
+      questions: r.questions, answers: {}, marked: {}, visited: {}, cur: 0, marks_per_q: $('#mk') ? +$('#mk').value || 0 : 1, negative: $('#neg') ? +$('#neg').value || 0 : 0.3333,
       duration_min: dur, endAt: Date.now() + dur * 60000, startedAt: Date.now(), pal: false,
       title: title || 'Practice test · ' + new Date().toLocaleDateString([], { day: 'numeric', month: 'short' }),
     };
