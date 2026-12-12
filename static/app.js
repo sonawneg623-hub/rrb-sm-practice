@@ -3,7 +3,7 @@
 
 const CUTOFF = 40; // UR minimum % for the CBT, from the CEN
 const KEY = 'sm_exam_in_progress';
-const SRC = { inline: 'From "Ans" line', key: 'From answer key', highlight: 'Bold/coloured option', tick: 'Tick mark', ai: 'AI read it - check', manual: 'Set by you' };
+const SRC = { inline: 'From "Ans" line', key: 'From answer key', highlight: 'Bold/coloured option', tick: 'Tick mark', ai: 'AI read it - check', aisolve: 'AI guess - verify', manual: 'Set by you' };
 const L = ['A', 'B', 'C', 'D'];
 const ICONS = {
   home: '<path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
@@ -27,6 +27,12 @@ async function api(path, opts = {}) {
   return r.json();
 }
 const post = (p, body) => api(p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+function zoomImg(src) {
+  const d = document.createElement('dialog'); d.className = 'zoom';
+  d.innerHTML = `<img src="${src}" alt="Figure, enlarged"><div class="muted small" style="text-align:center;padding:.5rem">Tap anywhere to close</div>`;
+  d.addEventListener('close', () => d.remove()); d.addEventListener('click', () => d.close());
+  document.body.appendChild(d); d.showModal();
+}
 function toast(msg, ms = 3200) {
   const t = document.createElement('div'); t.className = 'toast'; t.setAttribute('role', 'status'); t.textContent = msg;
   document.body.appendChild(t); setTimeout(() => t.remove(), ms);
@@ -294,6 +300,7 @@ function cardHTML(i) {
       <select aria-label="Subject" onchange="parsed.qs[${i}].subject = this.value; parsed.qs[${i}].topic = null; refreshCard(${i})">${subjectsList().map(s => `<option ${s === q.subject ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
       <select aria-label="Topic" onchange="parsed.qs[${i}].topic = this.value || null"><option value="">Untagged</option>${topicsOf(q.subject).map(t => `<option ${t === q.topic ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
       <button class="btn sm danger" onclick="parsed.qs.splice(${i},1); renderPreview()">Remove</button></div>
+    ${q.image ? `<div class="pimg"><img src="${q.image}" alt="Extracted figure" onclick="zoomImg(this.src)"><button class="btn sm ghost" onclick="parsed.qs[${i}].image = null; refreshCard(${i})">Remove figure</button></div>` : ''}
     <textarea aria-label="Question text" onchange="parsed.qs[${i}].text = this.value; refreshCard(${i})">${esc(q.text)}</textarea>
     <div class="opts">${q.options.map((o, k) => `<div class="opt-edit">
       <button class="ok-btn ${q.answer === k ? 'on' : ''}" title="Mark ${L[k]} as the correct answer" aria-pressed="${q.answer === k}" onclick="setAns(${i},${k})">${L[k]}</button>
@@ -319,13 +326,13 @@ function renderPreview() {
     <div class="card row" id="sum"></div>
     <div class="card"><div class="row">
       <span class="muted small">Show:</span>
-      ${[['all', 'All'], ['work', 'Needs attention'], ['noans', 'No answer']].map(([k, n]) => `<button class="chip" aria-pressed="${f === k}" onclick="setFilter('${k}')">${n}</button>`).join('')}</div>
+      ${[['all', 'All'], ['work', 'Needs attention'], ['noans', 'No answer'], ...(qs.some(q => q.answer_src === 'aisolve') ? [['ai', 'AI guessed']] : [])].map(([k, n]) => `<button class="chip" aria-pressed="${f === k}" onclick="setFilter('${k}')">${n}</button>`).join('')}</div>
       <div class="row tools">
         <select id="bulk" aria-label="Topic for all"><option value="">Untagged</option>${topicsOf(sub).map(t => `<option>${esc(t)}</option>`).join('')}</select>
         <button class="btn sm ghost" onclick="applyTopicAll()">Set topic for all</button>
-        ${AI ? `<button class="btn sm ghost" onclick="aiTopics()">AI: tag topics</button><button class="btn sm ghost" onclick="aiExtract()">AI: re-read PDF</button>`
+        ${AI ? `${qs.some(q => q.answer === null && !q.image) ? '<button class="btn sm ghost" onclick="aiSolve()">AI: suggest answers</button>' : ''}<button class="btn sm ghost" onclick="aiTopics()">AI: tag topics</button><button class="btn sm ghost" onclick="aiExtract()">AI: re-read PDF</button>`
       : `<span class="muted small">AI tools are off. Add GROQ_API_KEY on the server to turn them on (free).</span>`}</div></div>
-    ${qs.map((q, i) => ({ q, i })).filter(({ q }) => f === 'all' || (f === 'work' && needsWork(q)) || (f === 'noans' && q.answer === null)).map(({ i }) => cardHTML(i)).join('')
+    ${qs.map((q, i) => ({ q, i })).filter(({ q }) => f === 'all' || (f === 'work' && needsWork(q)) || (f === 'noans' && q.answer === null) || (f === 'ai' && q.answer_src === 'aisolve')).map(({ i }) => cardHTML(i)).join('')
     || '<p class="muted">Nothing in this filter.</p>'}
     <details class="raw card"><summary>Show text extracted from the PDF</summary>
       <p class="muted small">If questions were missed, compare with this. Powers appear as 10⁶ or x^(n+1).</p><pre>${esc(parsed.raw || '')}</pre></details>`;
@@ -350,6 +357,23 @@ async function aiExtract() {
     banner(''); renderPreview();
   } catch (e) { banner(e.message); }
 }
+async function aiSolve() {
+  const todo = parsed.qs.map((q, i) => i).filter(i => parsed.qs[i].answer === null && !parsed.qs[i].image && isValid(parsed.qs[i]));
+  if (!todo.length) return toast('Nothing to solve');
+  let done = 0;
+  try {
+    for (let s = 0; s < todo.length; s += 6) {
+      const idx = todo.slice(s, s + 6); banner(`AI is solving questions ${s + 1}–${s + idx.length} of ${todo.length}…`, 'info');
+      const r = await post('/ai/solve', { questions: idx.map(i => ({ text: parsed.qs[i].text, options: parsed.qs[i].options })) });
+      r.answers.forEach((a, k) => {
+        const q = parsed.qs[idx[k]];
+        if (a.answer !== null) { q.answer = a.answer; q.answer_src = 'aisolve'; q.issues = q.issues.filter(x => !x.startsWith('No answer')); done++;
+          if (!q.explanation && a.work) q.explanation = 'AI-generated solution (check it): ' + a.work; }
+      });
+    }
+    parsed.filter = 'ai'; renderPreview(); banner(`AI suggested answers for ${done} of ${todo.length} questions. They are guesses - check each one before saving.`, 'info');
+  } catch (e) { banner(e.message); }
+}
 async function aiTopics() {
   const todo = parsed.qs.map((q, i) => i).filter(i => !parsed.qs[i].topic);
   if (!todo.length) return toast('All questions already have a topic');
@@ -370,7 +394,7 @@ async function savePaper() {
   const qs = parsed.qs.filter(isValid);
   banner('');
   try {
-    const r = await post('/papers', { title: parsed.title, questions: qs.map(q => ({ qno: +q.qno || null, subject: q.subject, topic: q.topic || null, text: q.text.trim(), options: q.options.map(o => o.trim()), answer: q.answer, explanation: q.explanation })) });
+    const r = await post('/papers', { title: parsed.title, questions: qs.map(q => ({ qno: +q.qno || null, subject: q.subject, topic: q.topic || null, text: q.text.trim(), options: q.options.map(o => o.trim()), answer: q.answer, explanation: q.explanation, image: q.image || null })) });
     toast(`Saved ${r.saved} questions`); lib.t = 0; to('/library');
   } catch (e) { banner('Could not save: ' + e.message); window.scrollTo(0, 0); }
 }
@@ -651,6 +675,7 @@ function renderExam() {
         <div class="card" id="qcard">
           <div class="qhead"><span>Question ${ex.cur + 1} of ${n}${q.topic ? ' · ' + esc(q.topic) : ''}</span><span>+${ex.marks_per_q} / −${+ex.negative.toFixed(2)}</span></div>
           <div class="qtext">${esc(q.text)}</div>
+          ${q.image ? `<img class="qimg" src="${q.image}" alt="Figure for this question" onclick="zoomImg(this.src)">` : ''}
           ${q.options.map((o, k) => `<button class="opt ${sel === k ? 'sel' : ''}" onclick="choose(${k})" aria-pressed="${sel === k}"><span class="k">${L[k]}</span><span class="ot">${esc(o)}</span></button>`).join('')}
           <button class="linkbtn" onclick="clearAns()" ${sel === undefined ? 'disabled' : ''}>Clear response</button>
         </div>
@@ -755,6 +780,7 @@ function renderReview(f) {
     ${items.length ? items.map(({ q, i }) => `<div class="card rv ${q.chosen === null ? '' : q.chosen === q.answer ? 'ok' : 'no'}">
       <div class="qhead"><span>Q${i + 1} · ${esc(q.topic || q.subject)}${q.time ? ' · ' + Math.round(q.time) + 's' : ''}</span><span>${q.chosen === null ? 'Skipped' : q.chosen === q.answer ? 'Correct' : 'Wrong'}</span></div>
       <div class="qtext">${esc(q.text)}</div>
+      ${q.image ? `<img class="qimg" src="${q.image}" alt="Figure for this question" onclick="zoomImg(this.src)">` : ''}
       ${q.options.map((o, k) => `<div class="ro ${k === q.answer ? 'right' : k === q.chosen ? 'wrongc' : ''}"><b>${L[k]}.</b> ${esc(o)}${k === q.answer ? ' ✓' : ''}${k === q.chosen && k !== q.answer ? ' (your answer)' : ''}</div>`).join('')}
       ${q.explanation ? `<div class="expl"><b>Solution:</b> ${esc(q.explanation)}</div>` : ''}</div>`).join('') : '<p class="muted">Nothing to show here.</p>'}`);
 }

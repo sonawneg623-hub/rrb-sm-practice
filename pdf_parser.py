@@ -7,11 +7,15 @@ Handles the layouts common in Indian exam PDFs:
   * answers  shown by a bold / coloured option, or a tick mark next to it
 Scanned (image-only) PDFs need OCR first.
 """
+import base64
 import re
 
 import pymupdf
 
-TICKS = "✓✔☑√"
+TICKS = "✓✔☑✅"
+FIG_RX = re.compile(r"\s*⟦fig:(\d+)⟧\s*")   # placeholder for a graph/table/image found in reading order
+# a blank answer sheet ("1. A B C D", one row per question) is not an answer key
+OMR_RX = re.compile(r"(?<![\w])\d{1,3}\s*[.)]?\s+A\s+B\s+C\s+D(?=\s*(?:\n|$))", re.M)
 
 
 # ---------------------------------------------------------------- extraction
@@ -67,45 +71,154 @@ _BUBBLES = re.compile(r"^\s*(?:mark|tick|circle|your answer)?\s*:?\s*(?:\(\s*[A-
 _LOOKS_LIKE_OPTION = re.compile(r"^\s*[\(\[]?[A-Da-d1-4][\)\].]|^\s*ans", re.I)
 
 
-def extract_text(data: bytes):
-    """Return (text, hl) where hl[i] == '1' if text[i] was bold/coloured.
-    Repeating page headers/footers, page numbers and answer-bubble lines are dropped."""
-    doc = pymupdf.open(stream=data, filetype="pdf")
-    pages = []
+def _merge_boxes(boxes, gap):
+    """boxes: list of (x0,y0,x1,y1,kind,count). Merge boxes that touch (within `gap`)."""
+    n = len(boxes)
+    parent = list(range(n))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    for i in range(n):
+        a = boxes[i]
+        for j in range(i + 1, n):
+            b = boxes[j]
+            if a[0] - gap <= b[2] and b[0] - gap <= a[2] and a[1] - gap <= b[3] and b[1] - gap <= a[3]:
+                parent[find(i)] = find(j)
+    groups = {}
+    for i, bx in enumerate(boxes):
+        g = groups.setdefault(find(i), [bx[0], bx[1], bx[2], bx[3], bx[4], 0])
+        g[0], g[1], g[2], g[3] = min(g[0], bx[0]), min(g[1], bx[1]), max(g[2], bx[2]), max(g[3], bx[3])
+        g[4] = "img" if "img" in (g[4], bx[4]) else "vec"
+        g[5] += bx[5]
+    return [tuple(g) for g in groups.values()]
+
+
+def _page_figures(page, lines):
+    """Rectangles of graphs / pictures / ruled tables on the page (images + clusters of vector drawing)."""
+    pw, ph = page.rect.width, page.rect.height
+    boxes = []
+    for im in page.get_image_info():
+        x0, y0, x1, y1 = im["bbox"]
+        if (x1 - x0) < 30 or (y1 - y0) < 30 or (x1 - x0) * (y1 - y0) > 0.85 * pw * ph:
+            continue
+        boxes.append((x0, y0, x1, y1, "img", 1))
     try:
-        for page in doc:
-            lines = []
-            for block in page.get_text("dict")["blocks"]:
-                if block.get("type") != 0:
-                    continue
-                for line in block["lines"]:
-                    t, h = _line_text(line["spans"])
-                    lines.append((t, h))
-            pages.append(lines)
-    finally:
-        doc.close()
+        drawings = page.get_drawings()
+    except Exception:
+        drawings = []
+    vec = []
+    for d in drawings:
+        r = d["rect"]
+        w, h = r.width, r.height
+        if w > 0.6 * pw and h < 45:           # heading bands and full-width rules
+            continue
+        if w * h > 0.9 * pw * ph:
+            continue
+        vec.append((r.x0, r.y0, r.x1, r.y1, "vec", 1))
+    if len(vec) <= 1200:
+        boxes += vec
+    out = []
+    for x0, y0, x1, y1, kind, cnt in _merge_boxes(boxes, 6):
+        if (x1 - x0) < 60 or (y1 - y0) < 40:
+            continue
+        if kind == "vec" and cnt < 3:
+            continue
+        if kind == "vec":                      # a box drawn around ordinary text is not a figure
+            inside = [L["t"] for L in lines if x0 <= (L["bbox"][0] + L["bbox"][2]) / 2 <= x1 and y0 <= (L["bbox"][1] + L["bbox"][3]) / 2 <= y1]
+            if any(re.search(r"\(\s*[A-Da-d]\s*\)", t) or len(t) > 70 for t in inside):
+                continue
+        out.append((x0, y0, x1, y1, kind))
+    return sorted(out, key=lambda r: r[1])
+
+
+def _extract_doc(doc):
+    """Return (text, hl, figs). hl[i]=='1' if text[i] was bold/coloured. Graphs/tables are replaced in the
+    text by a placeholder token and listed in figs as (page_no, rect)."""
+    pages = []
+    for page in doc:
+        lines = []
+        for block in page.get_text("dict")["blocks"]:
+            if block.get("type") != 0:
+                continue
+            for line in block["lines"]:
+                t, h = _line_text(line["spans"])
+                lines.append({"t": t, "h": h, "bbox": tuple(line["bbox"])})
+        pages.append((page, lines))
 
     sig = lambda t: re.sub(r"\d+", "#", t.strip().lower())
-    edge = []  # signatures found at the top/bottom of each page
-    for lines in pages:
+    edge = []
+    for _, lines in pages:
         ends = lines[:3] + lines[-3:]
-        edge.append({sig(t) for t, _ in ends if t.strip() and not _LOOKS_LIKE_OPTION.match(t)})
-    need = max(2, -(-len(pages) * 2 // 5))  # at least 40% of pages
+        edge.append({sig(L["t"]) for L in ends if sum(c.isalpha() for c in L["t"]) >= 4   # real words, not "12."
+                     and not _LOOKS_LIKE_OPTION.match(L["t"])})
+    need = max(2, -(-len(pages) * 2 // 5))
     counts = {}
     for sset in edge:
         for sg in sset:
             counts[sg] = counts.get(sg, 0) + 1
     repeated = {sg for sg, c in counts.items() if c >= need} if len(pages) > 1 else set()
 
-    out_t, out_h = [], []
-    for lines in pages:
+    out_t, out_h, figs = [], [], []
+    for pno, (page, lines) in enumerate(pages):
         n = len(lines)
-        for i, (t, h) in enumerate(lines):
+        kept = []
+        for i, L in enumerate(lines):
             at_edge = i < 3 or i >= n - 3
-            if _PAGE_NO.match(t) or _BUBBLES.match(t) or (at_edge and sig(t) in repeated):
+            if _PAGE_NO.match(L["t"]) or _BUBBLES.match(L["t"]) or (at_edge and sig(L["t"]) in repeated):
                 continue
-            out_t.append(t + "\n"); out_h.append(h + "0")
-    return "".join(out_t), "".join(out_h)
+            kept.append(L)
+        rects = _page_figures(page, kept)
+        pending = []
+        for r in rects:
+            figs.append((pno, r[:4]))
+            pending.append((r, len(figs) - 1))
+        for L in kept:
+            cx, cy = (L["bbox"][0] + L["bbox"][2]) / 2, (L["bbox"][1] + L["bbox"][3]) / 2
+            if any(r[0] <= cx <= r[2] and r[1] <= cy <= r[3] for r, _ in pending):
+                continue                       # this text belongs to a figure (axis labels, table cells)
+            while pending and L["bbox"][1] > pending[0][0][1] + 1:
+                tok = f"⟦fig:{pending.pop(0)[1]}⟧"
+                out_t.append(tok + "\n"); out_h.append("0" * (len(tok) + 1))
+            out_t.append(L["t"] + "\n"); out_h.append(L["h"] + "0")
+        for r, k in pending:
+            tok = f"⟦fig:{k}⟧"
+            out_t.append(tok + "\n"); out_h.append("0" * (len(tok) + 1))
+    return "".join(out_t), "".join(out_h), figs
+
+
+def _cut_spans(t, h, rx, repl=" "):
+    """Replace every match of rx by `repl`, keeping the highlight string aligned."""
+    ot, oh, last = [], [], 0
+    for m in rx.finditer(t):
+        ot.append(t[last:m.start()]); oh.append(h[last:m.start()])
+        ot.append(repl); oh.append("0" * len(repl)); last = m.end()
+    ot.append(t[last:]); oh.append(h[last:])
+    return "".join(ot), "".join(oh)
+
+
+def extract_text(data: bytes):
+    """Plain (text, hl) for the AI chunker: no figure placeholders."""
+    doc = pymupdf.open(stream=data, filetype="pdf")
+    try:
+        t, h, _ = _extract_doc(doc)
+    finally:
+        doc.close()
+    return _cut_spans(t, h, FIG_RX)
+
+
+def _render_fig(doc, page_no, rect, max_w=900):
+    """Crop the figure from the page and return it as a data: URL (PNG, or JPEG if large)."""
+    page = doc[page_no]
+    r = pymupdf.Rect(rect[0] - 4, rect[1] - 4, rect[2] + 4, rect[3] + 4) & page.rect
+    scale = min(2.5, max_w / max(r.width, 1))
+    pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=r, alpha=False)
+    data, mime = pix.tobytes("png"), "png"
+    if len(data) > 350_000:
+        data, mime = pix.tobytes("jpeg", jpg_quality=80), "jpeg"
+    return f"data:image/{mime};base64," + base64.b64encode(data).decode()
 
 
 def _norm(t: str, h: str):
@@ -192,12 +305,35 @@ def _ans_from(rx, s):
     return _IDX[(m.group(1) or m.group(2)).lower()], m.start()
 
 
-_HEADING = re.compile(r"^[ \t]*[A-Z0-9][A-Z0-9 &|/:.,()'’\-–—]{9,}$", re.M)
+_HEADING = re.compile(r"^[ \t]*[A-Z0-9][A-Z0-9 &|/:.,()'’\-–—]{9,}$")
+_SMALL = {"and", "of", "the", "in", "to", "for", "a", "an", "on", "vs", "with", "or", "from", "at", "by"}
+
+
+def _is_heading_line(line, hline):
+    """Section titles ("Speed and Velocity", "ANSWER SHEET", "— End of question paper —") that follow the
+    last option of a question and must not be glued onto it."""
+    s = line.strip()
+    if not s or "⟦fig:" in s:
+        return False
+    if re.match(r"^[\s—–\-*_]*end of\b", s, re.I):
+        return True
+    if re.match(r"^\(?\s*(?:ans|answer|correct|right|key|sol|solution|explanation|hint)\b", s, re.I):
+        return False                                          # answer / solution lines belong to the question
+    chars = [i for i, c in enumerate(line) if not c.isspace()]
+    if len(chars) >= 3 and sum(1 for i in chars if i < len(hline) and hline[i] == "1") >= 0.9 * len(chars):
+        return True                                           # a fully bold line
+    words = s.split()
+    if _HEADING.match(line) and len(words) >= 2 and sum(c.isalpha() for c in s) >= 6:
+        return True                                           # ALL CAPS
+    if 2 <= len(words) <= 9 and ":" not in s and not re.search(r"[\d.;?,]$|\d", s):
+        core = [w.strip(",()") for w in words]
+        if all(w[:1].isupper() or w.lower() in _SMALL for w in core if w) and sum(w[:1].isupper() for w in core if w) >= 2:
+            return True                                       # Title Case
+    return False
 
 
 def _trim_tail(t, h, digits):
-    """Cut text that follows the 4th option: a following ALL-CAPS section heading
-    (e.g. 'PRINTABLE ANSWER SHEET', 'SCORE CALCULATOR') ends the question."""
+    """Cut everything after the 4th option's own line once a section heading starts."""
     rx = OPT_DIGIT if digits else OPT_LETTER
     ms = list(rx.finditer(t))
     labels = [(x.group(1) or x.group(2)).lower() for x in ms]
@@ -208,19 +344,24 @@ def _trim_tail(t, h, digits):
     i = ms[start + 3].end()
     while i < len(t) and t[i] in " \t\n":
         i += 1
-    eol = t.find("\n", i)  # the last option's own line is kept
+    eol = t.find("\n", i)                                     # the last option's own line is kept
     if eol == -1:
         return t, h
-    for m in _HEADING.finditer(t, eol):
-        line = m.group(0).strip()
-        if len(line.split()) >= 2 and sum(c.isalpha() for c in line) >= 6:
-            return t[: m.start()], h[: m.start()]
+    pos = eol + 1
+    while pos < len(t):
+        nl = t.find("\n", pos)
+        nl = len(t) if nl == -1 else nl
+        if _is_heading_line(t[pos:nl], h[pos:nl]):
+            return t[:pos], h[:pos]
+        pos = nl + 1
     return t, h
 
 
 def _parse_block(qno, t, h, key, digits):
     t, h = _trim_tail(t, h, digits)
     t, h = _norm(t, h)
+    fig_ids = [int(x) for x in FIG_RX.findall(t)]
+    t, h = _cut_spans(t, h, FIG_RX)
     issues, explanation, src = [], None, None
     arx = _answer_rx(digits)
 
@@ -278,13 +419,14 @@ def _parse_block(qno, t, h, key, digits):
     return {
         "qno": qno, "text": question, "options": options, "answer": answer,
         "answer_src": src, "explanation": explanation, "issues": issues,
+        "fig": fig_ids[0] if fig_ids else None, "image": None,
     }
 
 
 # ---------------------------------------------------------------- whole document
 def _split_questions(text, hl, delims):
     rx = re.compile(
-        r"^[ \t]*(?:Q(?:uestion)?[ \t]*\.?[ \t]*)?(\d{1,3})[ \t]*[%s][ \t]*(?=\S)" % delims, re.M | re.I
+        r"^[ \t]*(?:Q(?:uestion)?[ \t]*\.?[ \t]*)?(\d{1,3})[ \t]*[%s]\s*(?=\S)" % delims, re.M | re.I
     )
     marks, expected = [], None
     for m in rx.finditer(text):
@@ -300,22 +442,47 @@ def _split_questions(text, hl, delims):
 
 
 def parse_pdf(data: bytes):
-    """Return (questions, message, raw_preview)."""
-    text, hl = extract_text(data)
-    if len(text.strip()) < 50:
-        return [], "No text found. This looks like a scanned PDF - run OCR on it first.", ""
-    raw = re.sub(r"\n{3,}", "\n\n", text)[:2500]
-    body, bhl, key = _split_key(text, hl)
+    """Return (questions, message, raw_preview). Each question may carry an `image` (data: URL)."""
+    doc = pymupdf.open(stream=data, filetype="pdf")
+    try:
+        text, hl, figs = _extract_doc(doc)
+        if len(FIG_RX.sub("", text).strip()) < 50:
+            return [], "No text found. This looks like a scanned PDF - run OCR on it first.", ""
+        raw = FIG_RX.sub(" [figure] ", re.sub(r"\n{3,}", "\n\n", text))[:2500]
+        text, hl = _cut_spans(text, hl, OMR_RX, "")          # blank bubble sheet: "1. A B C D" per question
+        body, bhl, key = _split_key(text, hl)
 
-    best, best_score = [], (-1, -1)
-    for digits, delims in [(False, ".)"), (False, "."), (True, ".)"), (True, ".")]:
-        qs = [_parse_block(n, t, h, key, digits) for n, t, h in _split_questions(body, bhl, delims)]
-        score = (sum(1 for q in qs if len(q["options"]) == 4), len(qs))
-        if score > best_score:
-            best, best_score = qs, score
+        best, best_score = [], (-1, -1)
+        for digits, delims in [(False, ".)"), (False, "."), (True, ".)"), (True, ".")]:
+            qs = [_parse_block(n, t, h, key, digits) for n, t, h in _split_questions(body, bhl, delims)]
+            score = (sum(1 for q in qs if len(q["options"]) == 4), len(qs))
+            if score > best_score:
+                best, best_score = qs, score
 
-    if not best:
-        return [], "No numbered questions found (expected '1.' '2.' ...). See the extracted text below.", raw
+        skipped = []
+        if best_score[0] >= 3:                                # numbered lines with no options = instructions etc.
+            skipped = [q for q in best if not q["options"]]
+            best = [q for q in best if q["options"]]
+        if not best:
+            return [], "No numbered questions found (expected '1.' '2.' ...). See the extracted text below.", raw
+
+        cache = {}
+        for q in best:                                        # crop each graph / table once
+            k = q.pop("fig", None)
+            if k is not None:
+                if k not in cache:
+                    try:
+                        cache[k] = _render_fig(doc, figs[k][0], figs[k][1])
+                    except Exception:
+                        cache[k] = None
+                q["image"] = cache[k]
+    finally:
+        doc.close()
+
     with_ans = sum(1 for q in best if q["answer"] is not None)
-    msg = f"Found {len(best)} questions, {best_score[0]} with 4 options, {with_ans} with answers."
+    n_img = sum(1 for q in best if q["image"])
+    msg = f"Found {len(best)} questions, {sum(1 for q in best if len(q['options']) == 4)} with 4 options, {with_ans} with answers"
+    msg += f", {n_img} with a graph or figure." if n_img else "."
+    if skipped:
+        msg += f' Skipped {len(skipped)} numbered line(s) without options (e.g. "{skipped[0]["text"][:40]}").'
     return best, msg, raw

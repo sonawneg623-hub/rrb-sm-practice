@@ -90,3 +90,17 @@ Every screen has its own address, so refresh, back/forward and bookmarks all wor
 | `/exam` | The test in progress |
 
 While a test is running, the back button is blocked so you cannot leave it by accident.
+
+## Graphs, tables and figures
+The parser crops pictures, charts and ruled tables out of the PDF and attaches each one to its question
+(shown in the preview, the exam and the review; tap a figure to enlarge it). They are stored in the database
+as images, so run this once in Supabase if you set the database up earlier:
+```
+alter table questions add column if not exists image text;
+```
+One figure per question is kept. Use "Remove figure" in the preview if a crop is wrong.
+
+## PDFs with no answer key
+If a PDF has no answers (a blank answer sheet is ignored), use **AI: suggest answers** (needs `GROQ_API_KEY`).
+Answers it suggests are marked "AI guess - verify" and can be reviewed with the "AI guessed" filter before saving.
+They are guesses: always check them. Questions that depend on a graph are left unanswered because the AI only reads text.

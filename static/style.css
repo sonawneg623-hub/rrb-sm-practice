@@ -337,3 +337,9 @@ ul.tips { margin-bottom: .9rem; }
 @media (max-width: 520px) { .amast { width: 110px; } .focus { flex-direction: column; } .focus .btn { align-self: stretch; } }
 .nav button { min-width: 0; } @media (max-width: 899px) { .nav button { padding: .35rem .5rem; flex: 1; } }
 .focus .grow, .arow .grow { flex: 1 1 auto; min-width: 0; }
+
+/* figures (graphs, tables) */
+.qimg { display: block; max-width: 100%; max-height: 340px; width: auto; height: auto; margin: 0 0 1rem; border: 1px solid var(--line); border-radius: 12px; background: #fff; cursor: zoom-in; }
+.pimg { margin: .6rem 0 .2rem; } .pimg img { display: block; max-width: 100%; max-height: 220px; border: 1px solid var(--line); border-radius: 10px; background: #fff; cursor: zoom-in; margin-bottom: .4rem; }
+dialog.zoom { max-width: min(96vw, 1000px); width: auto; padding: .6rem; background: #fff; cursor: zoom-out; }
+dialog.zoom img { display: block; max-width: 100%; max-height: 80vh; margin: 0 auto; }

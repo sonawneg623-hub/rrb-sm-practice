@@ -24,9 +24,10 @@ try:
         info = exc.args[0] if exc.args and isinstance(exc.args[0], dict) else {}
         msg = info.get("message") or str(exc)
         hint = info.get("hint") or ""
-        if "topic" in msg and "column" in msg:
-            hint = ("Your database needs the topic upgrade. In Supabase > SQL Editor run: "
-                    "alter table questions add column if not exists topic text;")
+        if "column" in msg and ("topic" in msg or "image" in msg):
+            hint = ("Your database needs an upgrade. In Supabase > SQL Editor run: "
+                    "alter table questions add column if not exists topic text; "
+                    "alter table questions add column if not exists image text;")
         return JSONResponse(status_code=500, content={"detail": f"Database error: {msg}. {hint}".strip()})
 except ImportError:  # pragma: no cover
     pass
@@ -125,6 +126,26 @@ def ai_extract(body: ChunkIn):
     return {"questions": qs}
 
 
+class SolveItem(BaseModel):
+    text: str = Field(max_length=3000)
+    options: list[str] = Field(min_length=4, max_length=4)
+
+
+class SolveIn(BaseModel):
+    questions: list[SolveItem] = Field(max_length=8)
+
+
+@app.post("/api/ai/solve", dependencies=[Depends(require_auth)])
+def ai_solve(body: SolveIn):
+    """Suggest answers for questions that have none. These are guesses: the app labels them for checking."""
+    if not ai.enabled():
+        raise HTTPException(400, "AI is not set up. Add GROQ_API_KEY on the server.")
+    try:
+        return {"answers": ai.solve_questions([q.model_dump() for q in body.questions])}
+    except RuntimeError as e:
+        raise HTTPException(502, str(e))
+
+
 class TopicsIn(BaseModel):
     subject: str
     texts: list[str] = Field(max_length=25)
@@ -151,6 +172,7 @@ class QIn(BaseModel):
     options: list[str]
     answer: int | None = Field(None, ge=0, le=3)
     explanation: str | None = None
+    image: str | None = Field(None, max_length=1_500_000)   # data: URL of a cropped graph / table
 
 
 class PaperIn(BaseModel):
@@ -167,8 +189,11 @@ def save_paper(body: PaperIn):
         {"title": body.title.strip() or "Untitled", "n_questions": len(qs)}
     ).execute().data[0]
     rows = [{**q.model_dump(), "paper_id": paper["id"]} for q in qs]
-    for i in range(0, len(rows), 200):
-        db.sb().table("questions").insert(rows[i : i + 200]).execute()
+    for r in rows:
+        if r.get("image") and not r["image"].startswith("data:image/"):
+            r["image"] = None
+    for i in range(0, len(rows), 40):                      # small batches: figures make rows large
+        db.sb().table("questions").insert(rows[i : i + 40]).execute()
     return {"id": paper["id"], "saved": len(qs)}
 
 
@@ -252,7 +277,7 @@ def start_exam(body: StartIn):
             chosen += random.sample(ids, n) if body.shuffle else sorted(ids)[:n]
     if not chosen:
         raise HTTPException(400, "Pick at least one question")
-    got = {r["id"]: r for r in db.by_ids("questions", "id,subject,topic,qno,text,options", chosen)}
+    got = {r["id"]: r for r in db.by_ids("questions", "id,subject,topic,qno,text,options,image", chosen)}
     return {"questions": [got[i] for i in chosen if i in got]}
 
 
@@ -323,7 +348,7 @@ def attempt(attempt_id: str):
     if not res:
         raise HTTPException(404, "Attempt not found")
     a = res[0]
-    qs = {q["id"]: q for q in db.by_ids("questions", "id,subject,topic,qno,text,options,answer,explanation",
+    qs = {q["id"]: q for q in db.by_ids("questions", "id,subject,topic,qno,text,options,answer,explanation,image",
                                          [r["id"] for r in a["review"]])}
     a["questions"] = [
         {**qs[r["id"]], "chosen": r["chosen"], "time": r.get("time")} for r in a["review"] if r["id"] in qs

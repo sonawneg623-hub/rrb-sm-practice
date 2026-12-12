@@ -150,3 +150,29 @@ def classify_topics(subject: str, topics: list[str], texts: list[str]):
         if isinstance(i, int) and 0 <= i < len(texts) and t in topics:
             result[i] = t
     return result
+
+
+SOLVE_SYS = (
+    "You are a careful tutor solving multiple-choice questions for an Indian railway recruitment exam. "
+    'Reply with JSON only: {"answers":[{"i":number,"work":string,"answer":"A"|"B"|"C"|"D"|null}]}. '
+    '"work" is the short calculation or reasoning (at most 40 words) and must come before "answer". '
+    "Give null if the question needs a graph, table or figure that is not in the text, or if it is ambiguous. "
+    "Double-check arithmetic and units before answering."
+)
+
+
+def solve_questions(items: list[dict]):
+    """items: [{text, options[4]}]. Returns [{answer: 0-3 | None, work: str}] - these are GUESSES to be verified."""
+    listing = "\n\n".join(
+        f"{i}: {q['text']}\n" + "\n".join(f"{'ABCD'[k]}) {o}" for k, o in enumerate(q["options"]))
+        for i, q in enumerate(items)
+    )
+    data = _chat(SOLVE_SYS, listing, max_tokens=3500)
+    out = [{"answer": None, "work": ""} for _ in items]
+    for a in data.get("answers", []):
+        i = a.get("i")
+        if isinstance(i, int) and 0 <= i < len(items):
+            letter = str(a.get("answer") or "").strip().upper()[:1]
+            out[i] = {"answer": "ABCD".find(letter) if letter in list("ABCD") else None,
+                      "work": str(a.get("work") or "").strip()}
+    return out
