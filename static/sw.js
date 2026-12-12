@@ -1,4 +1,4 @@
-const V = 'sm-practice-v4';
+const V = 'sm-practice-v5';
 const SHELL = ['/', '/static/style.css', '/static/app.js', '/manifest.json',
                '/static/icon-192.png', '/static/icon-512.png'];
 

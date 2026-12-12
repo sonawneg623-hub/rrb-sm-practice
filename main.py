@@ -251,6 +251,7 @@ class TopicPick(BaseModel):
 class StartIn(BaseModel):
     picks: dict[str, int] = {}              # subject -> count
     topic_picks: list[TopicPick] = []       # or: (subject, topic) -> count
+    mix_all: int = 0                        # miscellaneous: n random questions from every subject and topic
     paper_ids: list[str] = []
     shuffle: bool = True
 
@@ -259,7 +260,10 @@ class StartIn(BaseModel):
 def start_exam(body: StartIn):
     rows = _eligible(body.paper_ids)
     chosen = []
-    if body.topic_picks:
+    if body.mix_all:
+        ids = [r["id"] for r in rows]
+        chosen = random.sample(ids, min(max(body.mix_all, 0), len(ids)))
+    elif body.topic_picks:
         pool = defaultdict(list)
         for r in rows:
             pool[(r["subject"], r["topic"] or "")].append(r["id"])

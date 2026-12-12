@@ -104,3 +104,10 @@ One figure per question is kept. Use "Remove figure" in the preview if a crop is
 If a PDF has no answers (a blank answer sheet is ignored), use **AI: suggest answers** (needs `GROQ_API_KEY`).
 Answers it suggests are marked "AI guess - verify" and can be reviewed with the "AI guessed" filter before saving.
 They are guesses: always check them. Questions that depend on a graph are left unanswered because the AI only reads text.
+
+## Miscellaneous tests
+A random mix of questions from many topics, like the real paper. Start one from:
+- **Home** > Miscellaneous test, or **Practice** > Miscellaneous tab (`/practice/misc`)
+- **Library** > Miscellaneous test (all subjects) on the subject list, or "this subject" inside a subject
+Choose 10 / 20 / 30 / 50 / all questions and whether negative marking applies. An all-subjects mix shows one
+combined question palette; a one-subject mix draws from all of that subject's topics.

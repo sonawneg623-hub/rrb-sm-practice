@@ -79,7 +79,7 @@ async function route() {
   document.title = (TITLES[first] || 'Home') + ' · SM Practice';
   switch (first) {
     case '': return home();
-    case 'practice': return builder(seg[1] === 'topic' ? 'topic' : seg[1] === 'mock' ? true : undefined);
+    case 'practice': return builder(seg[1] === 'topic' ? 'topic' : seg[1] === 'misc' ? 'misc' : seg[1] === 'mock' ? true : undefined);
     case 'analysis': return analysis();
     case 'upload': return upload();
     case 'library': return library(seg[1], seg[2]);
@@ -126,7 +126,7 @@ async function home() {
       <p>${saved ? 'The timer kept running while you were away.' : 'Computer-based test, 100 questions, 120 minutes, one-third negative marking — the Station Master CBT pattern.'}</p>
       <div class="row">${saved
       ? `<button class="btn amber" onclick="resume()">Resume test</button><button class="btn ghost" onclick="discard()">Discard it</button>`
-      : `<button class="btn amber" onclick="to('/practice/mock')">Start full mock</button><button class="btn ghost" onclick="to('/practice/topic')">Practice a topic</button>`}</div>
+      : `<button class="btn amber" onclick="to('/practice/mock')">Start full mock</button><button class="btn ghost" onclick="to('/practice/topic')">Practice a topic</button><button class="btn ghost" onclick="to('/practice/misc')">Miscellaneous test</button>`}</div>
     </section>
     <div class="stats">
       <div class="stat"><b>${n}</b><span>tests taken</span></div>
@@ -444,6 +444,7 @@ function renderLibrary() {
     const names = [...new Set([...subjectsList(), ...rows.map(r => r.subject)])].sort((a, b) => ord(a) - ord(b));
     lib.subs = names;
     body = `<p class="muted">${plural(all.q, 'question')} in ${plural(all.pdfs, 'PDF')}. Choose a subject.</p>
+      <div class="row" style="margin-bottom:.9rem"><button class="btn amber" onclick="miscDialog('')">Miscellaneous test · all subjects</button></div>
       <div class="lcards">${names.map((sub, i) => {
       const rs = rows.filter(r => r.subject === sub), t = sumRows(rs), nt = new Set(rs.map(r => r.topic)).size;
       return `<button class="lcard ${t.q ? '' : 'empty'}" onclick="libSubject(${i})"><b>${esc(sub)}</b>
@@ -456,6 +457,7 @@ function renderLibrary() {
     lib.tops = tops;
     const t = sumRows(rs), missing = known.filter(x => !present.includes(x));
     body = `<p class="muted">${plural(t.q, 'question')} in ${plural(t.pdfs, 'PDF')}. Choose a topic.</p>
+      <div class="row" style="margin-bottom:.9rem"><button class="btn amber" onclick="miscDialog(lib.subject)">Miscellaneous test · this subject</button></div>
       <div class="lcards">${tops.map((tp, i) => {
       const r2 = sumRows(rs.filter(r => r.topic === tp));
       return `<button class="lcard" onclick="libTopic(${i})"><b>${esc(tp || 'Untagged')}</b><span>${plural(r2.q, 'question')} · ${plural(r2.pdfs, 'PDF')}</span>
@@ -493,7 +495,7 @@ async function builder(preset) {
   shell('builder', '<h1>Practice</h1><p class="muted">Loading…</p>');
   try {
     await ensureSyl(); bld.papers = await api('/papers');
-    bld.sel = new Set(); bld.durTouched = false; bld.mode = preset === 'topic' ? 'topic' : 'subject';
+    bld.sel = new Set(); bld.durTouched = false; bld.mode = preset === 'topic' ? 'topic' : preset === 'misc' ? 'misc' : 'subject';
     await loadSubs();
   } catch (e) { return showError('builder', e, "go('builder')"); }
   renderBuilder();
@@ -504,7 +506,7 @@ async function loadSubs() {
   bld.subs = r.subjects.sort((a, b) => ord(a.subject) - ord(b.subject));
   bld.tops = r.topics.sort((a, b) => ord(a.subject) - ord(b.subject) || a.topic.localeCompare(b.topic));
 }
-function setMode(m) { bld.mode = m; history.replaceState(null, '', m === 'topic' ? '/practice/topic' : '/practice'); renderBuilder(); }
+function setMode(m) { bld.mode = m; history.replaceState(null, '', m === 'topic' ? '/practice/topic' : m === 'misc' ? '/practice/misc' : '/practice'); renderBuilder(); }
 function renderBuilder(keep = {}) {
   const bySub = {}; bld.tops.forEach((t, idx) => (bySub[t.subject] ||= []).push({ ...t, idx }));
   const body = bld.mode === 'subject'
@@ -518,11 +520,12 @@ function renderBuilder(keep = {}) {
           <button class="btn sm ghost" onclick="quickTopic(${t.idx})">Quick ${Math.min(10, t.count)}</button></div>`).join('')}</details>`).join('')
       : '<p class="muted">No questions with saved answers yet. Upload a PDF and choose its subject and topic.</p>');
   shell('builder', `<h1>Practice</h1>
-    <div class="seg-ctl" role="tablist"><button role="tab" aria-selected="${bld.mode === 'subject'}" onclick="setMode('subject')">Full mock / by subject</button>
-      <button role="tab" aria-selected="${bld.mode === 'topic'}" onclick="setMode('topic')">By topic</button></div>
+    <div class="seg-ctl" role="tablist"><button role="tab" aria-selected="${bld.mode === 'subject'}" onclick="setMode('subject')">By subject</button>
+      <button role="tab" aria-selected="${bld.mode === 'topic'}" onclick="setMode('topic')">By topic</button>
+      <button role="tab" aria-selected="${bld.mode === 'misc'}" onclick="setMode('misc')">Miscellaneous</button></div>
     <div class="card"><h2>Papers</h2><p class="muted small">Leave all unticked to draw from every paper.</p>
       <div class="row">${bld.papers.map(p => `<label class="chip ${bld.sel.has(p.id) ? 'on' : ''}" style="font-weight:500;margin:0"><input type="checkbox" ${bld.sel.has(p.id) ? 'checked' : ''} onchange="togglePaper('${p.id}')">${esc(p.title)} (${p.n_questions})</label>`).join('') || '<span class="muted">No papers yet — upload one first.</span>'}</div></div>
-    <div class="card"><h2>${bld.mode === 'subject' ? 'Questions per subject' : 'Questions per topic'}</h2>
+    ${bld.mode === 'misc' ? miscCards() : `<div class="card"><h2>${bld.mode === 'subject' ? 'Questions per subject' : 'Questions per topic'}</h2>
       <div class="row" style="margin-bottom:.4rem">
         ${bld.mode === 'subject' ? `<button class="chip" onclick="fillPattern()">RRB pattern 30 / 30 / 10 / 10 / 20</button>` : `<button class="chip" onclick="fillEach(10)">10 from each topic</button>`}
         <button class="chip" onclick="fillAll()">Use everything</button><button class="chip" onclick="fillNone()">Clear</button></div>
@@ -537,8 +540,8 @@ function renderBuilder(keep = {}) {
         <button class="chip" onclick="$('#neg').value='0.5'">1/2</button><button class="chip" onclick="$('#neg').value='0'">None</button></div>
       <label class="row" style="font-weight:400"><input type="checkbox" id="shuf" checked> Pick questions at random</label></div>
     <div class="dock"><div class="grow"><b id="tot">0</b> questions · <b id="mins">0</b> min · <b id="maxm">0</b> marks</div>
-      <button class="btn amber" onclick="startExam()">Start test</button></div>`);
-  sumPicks();
+      <button class="btn amber" onclick="startExam()">Start test</button></div>`}`);
+  if (bld.mode !== 'misc') sumPicks();
 }
 async function togglePaper(id) {
   const keep = readPicks(); bld.sel.has(id) ? bld.sel.delete(id) : bld.sel.add(id);
@@ -562,11 +565,11 @@ const fillEach = n => setPicks(() => n);
 const fillAll = () => setPicks((i, m) => m);
 const fillNone = () => setPicks(() => 0);
 
-async function launch(body, dur, title) {
+async function launch(body, dur, title, opts = {}) {
   try {
     const r = await post('/exam/start', body);
     ex = {
-      questions: r.questions, answers: {}, marked: {}, visited: {}, cur: 0, marks_per_q: $('#mk') ? +$('#mk').value || 0 : 1, negative: $('#neg') ? +$('#neg').value || 0 : 0.3333,
+      questions: r.questions, answers: {}, marked: {}, visited: {}, cur: 0, marks_per_q: $('#mk') ? +$('#mk').value || 0 : 1, negative: opts.negative ?? ($('#neg') ? +$('#neg').value || 0 : 0.3333), flat: !!body.mix_all,
       duration_min: dur, endAt: Date.now() + dur * 60000, startedAt: Date.now(), pal: false,
       title: title || 'Practice test · ' + new Date().toLocaleDateString([], { day: 'numeric', month: 'short' }),
     };
@@ -588,6 +591,47 @@ function startExam() {
 function quickTopic(idx) {
   const t = bld.tops[idx], n = Math.min(10, t.count);
   launch({ topic_picks: [{ subject: t.subject, topic: t.topic, n }], paper_ids: [...bld.sel], shuffle: true }, Math.max(5, Math.round(n * 1.2)), (t.topic || 'Untagged') + ' practice');
+}
+
+// ---------- miscellaneous tests ----------
+function miscCards() {
+  const tot = bld.subs.reduce((a, x) => a + x.count, 0);
+  return `<div class="card"><h2>Miscellaneous test</h2>
+    <p class="muted small">A random mix of questions from every topic, like the real paper. Choose all subjects, or mix just one subject.</p>
+    ${tot ? `<div class="lcards"><button class="lcard" onclick="miscDialog('', true)"><b>All subjects</b><span>${plural(tot, 'question')} available</span><span class="muted small">Every subject and topic mixed</span></button>
+      ${bld.subs.map((x, i) => `<button class="lcard" onclick="miscDialog(bld.subs[${i}].subject, true)"><b>${esc(x.subject)}</b><span>${plural(x.count, 'question')} available</span><span class="muted small">All topics of this subject mixed</span></button>`).join('')}</div>`
+      : '<p class="muted">No questions with saved answers yet. Upload a PDF first.</p>'}</div>`;
+}
+async function miscDialog(subject = '', usePapers = false) {
+  const paper_ids = usePapers ? [...bld.sel] : [];
+  let avail;
+  try {
+    const r = await api('/subjects?paper_ids=' + paper_ids.join(','));
+    avail = subject ? (r.subjects.find(x => x.subject === subject) || { count: 0 }).count : r.subjects.reduce((a, x) => a + x.count, 0);
+  } catch (e) { return toast(e.message, 5000); }
+  if (!avail) return toast('No questions with answers here yet');
+  const sizes = [...new Set([10, 20, 30, 50, 100].filter(x => x < avail).concat([avail]))];
+  let n = sizes.filter(x => x <= 20).pop() ?? sizes[0];
+  const d = document.createElement('dialog'); d.className = 'misc';
+  d.innerHTML = `<h2>Miscellaneous test</h2><p class="muted">${esc(subject || 'All subjects')} · ${plural(avail, 'question')} available</p>
+    <label>Number of questions</label>
+    <div class="row" style="margin-bottom:.8rem">${sizes.map(x => `<button class="chip" data-n="${x}">${x === avail && !([10, 20, 30, 50, 100].includes(x)) ? 'All ' + x : x}</button>`).join('')}</div>
+    <label class="row" style="font-weight:400"><input type="checkbox" id="mneg" checked> Negative marking (−1/3 for a wrong answer)</label>
+    <p class="muted small" id="mmeta" style="margin:.6rem 0 1rem"></p>
+    <div class="row" style="justify-content:flex-end"><button class="btn ghost" id="mcancel">Cancel</button><button class="btn amber" id="mgo">Start test</button></div>`;
+  const paint = () => {
+    d.querySelectorAll('[data-n]').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.n === n)));
+    $('#mmeta', d).textContent = `${plural(n, 'question')} · ${Math.max(5, Math.round(n * 1.2))} minutes`;
+  };
+  d.querySelectorAll('[data-n]').forEach(b => b.onclick = () => { n = +b.dataset.n; paint(); });
+  $('#mcancel', d).onclick = () => d.close();
+  $('#mgo', d).onclick = () => {
+    const neg = $('#mneg', d).checked ? 0.3333 : 0; d.close();
+    launch(subject ? { picks: { [subject]: n }, paper_ids, shuffle: true } : { mix_all: n, paper_ids, shuffle: true },
+      Math.max(5, Math.round(n * 1.2)), 'Miscellaneous · ' + (subject || 'All subjects'), { negative: neg });
+  };
+  d.addEventListener('close', () => d.remove());
+  document.body.appendChild(d); paint(); d.showModal();
 }
 
 // ---------- exam ----------
@@ -671,7 +715,7 @@ function renderExam() {
     <div class="exam-body">
       <section aria-label="Question">
         ${ex.failed ? `<div class="banner" role="alert">Could not reach the server. Your answers are safe on this device. <button class="btn sm" onclick="submitExam()">Try again</button></div>` : ''}
-        ${subs.length > 1 ? `<div class="tabs" role="tablist">${subs.map((s, si) => `<button class="tab" role="tab" aria-selected="${s === q.subject}" onclick="jumpSubject(${si})">${esc(s)}</button>`).join('')}</div>` : ''}
+        ${subs.length > 1 && !ex.flat ? `<div class="tabs" role="tablist">${subs.map((s, si) => `<button class="tab" role="tab" aria-selected="${s === q.subject}" onclick="jumpSubject(${si})">${esc(s)}</button>`).join('')}</div>` : ''}
         <div class="card" id="qcard">
           <div class="qhead"><span>Question ${ex.cur + 1} of ${n}${q.topic ? ' · ' + esc(q.topic) : ''}</span><span>+${ex.marks_per_q} / −${+ex.negative.toFixed(2)}</span></div>
           <div class="qtext">${esc(q.text)}</div>
@@ -689,7 +733,7 @@ function renderExam() {
         <div class="pal-head"><b>Questions</b><button class="btn sm ghost" onclick="togglePal()">Close</button></div>
         <div class="legend"><span><i style="background:var(--green)">${c.an + c.am}</i>Answered</span><span><i style="background:var(--red)">${c.na}</i>Not answered</span>
           <span><i class="nv">${c.nv}</i>Not visited</span><span><i style="background:var(--violet)">${c.mr + c.am}</i>For review</span></div>
-        <div class="palette">${ex.questions.map((x, i) => x.subject === q.subject ? `<button class="pn ${qStatus(i)} ${i === ex.cur ? 'cur' : ''}" onclick="goTo(${i})" aria-label="Question ${i + 1}">${i + 1}</button>` : '').join('')}</div>
+        <div class="palette">${ex.questions.map((x, i) => (ex.flat || x.subject === q.subject) ? `<button class="pn ${qStatus(i)} ${i === ex.cur ? 'cur' : ''}" onclick="goTo(${i})" aria-label="Question ${i + 1}">${i + 1}</button>` : '').join('')}</div>
         <p class="muted small keys" style="margin:.8rem 0 0">Keys: A–D choose · N next · P previous</p></div></aside>
     </div>
     ${ex.pal ? '<div class="scrim" onclick="togglePal()"></div>' : ''}
