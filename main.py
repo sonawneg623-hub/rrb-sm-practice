@@ -1,7 +1,9 @@
 import hashlib
 import hmac
+import json
 import os
 import random
+from datetime import datetime, timezone
 from collections import defaultdict
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
@@ -24,10 +26,11 @@ try:
         info = exc.args[0] if exc.args and isinstance(exc.args[0], dict) else {}
         msg = info.get("message") or str(exc)
         hint = info.get("hint") or ""
-        if "column" in msg and ("topic" in msg or "image" in msg):
+        if "column" in msg:
             hint = ("Your database needs an upgrade. In Supabase > SQL Editor run: "
                     "alter table questions add column if not exists topic text; "
-                    "alter table questions add column if not exists image text;")
+                    "alter table questions add column if not exists image text; "
+                    "alter table attempts add column if not exists ai jsonb;")
         return JSONResponse(status_code=500, content={"detail": f"Database error: {msg}. {hint}".strip()})
 except ImportError:  # pragma: no cover
     pass
@@ -358,6 +361,107 @@ def attempt(attempt_id: str):
         {**qs[r["id"]], "chosen": r["chosen"], "time": r.get("time")} for r in a["review"] if r["id"] in qs
     ]
     return a
+
+
+# ---------- optional AI coaching for one finished test (only when the person asks) ----------
+def _load_attempt(aid: str):
+    res = db.sb().table("attempts").select("*").eq("id", aid).execute().data
+    if not res:
+        raise HTTPException(404, "Attempt not found")
+    return res[0]
+
+
+def _need_ai():
+    if not ai.enabled():
+        raise HTTPException(400, "AI is not set up. Add GROQ_API_KEY on the server.")
+
+
+@app.post("/api/attempts/{aid}/ai/analysis", dependencies=[Depends(require_auth)])
+def attempt_ai_analysis(aid: str):
+    _need_ai()
+    a = _load_attempt(aid)
+    review = a["review"]
+    qs = {q["id"]: q for q in db.by_ids("questions", "id,subject,topic,text", [r["id"] for r in review])}
+    cfg = a.get("config") or {}
+    target = round((cfg.get("duration_min") or 0) * 60 / max(a.get("total") or 1, 1)) or DEFAULT_TARGET
+    topics = defaultdict(lambda: {"right": 0, "wrong": 0, "skipped": 0, "t": 0.0, "tn": 0})
+    flagged, timed, unreached = [], [], 0
+    for r in review:
+        q = qs.get(r["id"]) or {}
+        key = r.get("topic") or q.get("topic") or r.get("subject") or q.get("subject") or "Other"
+        t, chosen = r.get("time"), r.get("chosen")
+        b = topics[key]
+        if chosen is None:
+            b["skipped"] += 1; status = "skipped"
+            if t is not None and t <= 0:
+                unreached += 1
+        elif chosen == r.get("correct"):
+            b["right"] += 1; status = "right"
+        else:
+            b["wrong"] += 1; status = "wrong"
+        if t:
+            b["t"] += t; b["tn"] += 1
+            timed.append({"topic": key, "status": status, "seconds": round(t)})
+        if status != "right" and q.get("text"):
+            flagged.append({"topic": key, "status": status, "seconds": round(t) if t else None, "question": q["text"][:140]})
+    has_time = any(r.get("time") is not None for r in review)
+    rows = []
+    for k, b in topics.items():
+        avg = round(b["t"] / b["tn"]) if b["tn"] else None
+        rows.append({"topic": k, "right": b["right"], "wrong": b["wrong"], "skipped": b["skipped"],
+                     "avg_seconds": avg, "slow_for_exam": bool(avg and avg > target * 1.4)})
+    rows.sort(key=lambda x: -(x["wrong"] + x["skipped"]))
+    att = a["correct"] + a["wrong"]
+    facts = {
+        "test": a["title"], "score": f"{a['score']} out of {a['max_score']}", "correct": a["correct"], "wrong": a["wrong"],
+        "skipped": a["skipped"], "accuracy_when_attempted_percent": round(100 * a["correct"] / att) if att else None,
+        "time_used_minutes": round(a["time_taken"] / 60, 1), "time_allowed_minutes": cfg.get("duration_min"),
+        "seconds_per_question_available": target, "time_per_question_recorded": has_time,
+        "questions_never_opened": unreached if has_time else None,
+        "negative_marks_per_wrong_answer": cfg.get("negative"),
+        "topics": rows, "slowest_questions": sorted(timed, key=lambda x: -x["seconds"])[:5], "questions_to_review": flagged[:20],
+    }
+    try:
+        result = ai.analyse_test("FACTS:\n" + json.dumps(facts, ensure_ascii=False))
+    except RuntimeError as e:
+        raise HTTPException(502, str(e))
+    result["created_at"] = datetime.now(timezone.utc).isoformat()
+    saved = {**(a.get("ai") or {}), "analysis": result}
+    db.sb().table("attempts").update({"ai": saved}).eq("id", aid).execute()
+    return result
+
+
+class ExplainIn(BaseModel):
+    question_ids: list[str] = Field(max_length=6)
+
+
+@app.post("/api/attempts/{aid}/ai/explain", dependencies=[Depends(require_auth)])
+def attempt_ai_explain(aid: str, body: ExplainIn):
+    _need_ai()
+    a = _load_attempt(aid)
+    by_id = {r["id"]: r for r in a["review"]}
+    ids = [i for i in body.question_ids if i in by_id]
+    qs = {q["id"]: q for q in db.by_ids("questions", "id,text,options,answer,explanation,image", ids)}
+    items, order = [], []
+    for i in ids:
+        q, r = qs.get(i), by_id[i]
+        if not q or q.get("image") or q.get("answer") is None or r["chosen"] == q["answer"]:
+            continue                      # right answers and graph questions (the AI cannot see graphs) are skipped
+        items.append({"text": q["text"], "options": q["options"], "correct": q["answer"], "chosen": r["chosen"],
+                      "solution": q.get("explanation")})
+        order.append(i)
+    got = {}
+    if items:
+        try:
+            texts = ai.explain_mistakes(items)
+        except RuntimeError as e:
+            raise HTTPException(502, str(e))
+        got = {qid: t for qid, t in zip(order, texts) if t}
+    if got:
+        ai_obj = a.get("ai") or {}
+        ai_obj["explanations"] = {**(ai_obj.get("explanations") or {}), **got}
+        db.sb().table("attempts").update({"ai": ai_obj}).eq("id", aid).execute()
+    return {"explanations": got}
 
 
 # ---------- analysis: weak areas and time management ----------

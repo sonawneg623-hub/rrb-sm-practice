@@ -111,3 +111,15 @@ A random mix of questions from many topics, like the real paper. Start one from:
 - **Library** > Miscellaneous test (all subjects) on the subject list, or "this subject" inside a subject
 Choose 10 / 20 / 30 / 50 / all questions and whether negative marking applies. An all-subjects mix shows one
 combined question palette; a one-subject mix draws from all of that subject's topics.
+
+## Optional AI coach for each test
+On a finished test's result page (needs `GROQ_API_KEY`), nothing runs by itself. Two buttons start it:
+- **Analyse this test with AI**: a summary, time-management tips, strong and weak concepts and next steps, built from that
+  test's real numbers (per-topic results and time per question).
+- **Explain my mistakes**: a short explanation for each wrong or skipped question, shown in the Review.
+  "AI: explain this" in the Review does a single question. Graph questions are skipped (the AI cannot see graphs).
+Results are saved with the test, so they are still there when you reopen it. Run once in Supabase:
+```
+alter table attempts add column if not exists ai jsonb;
+```
+AI text is guidance and can be wrong: check it against your own working.

@@ -176,3 +176,65 @@ def solve_questions(items: list[dict]):
             out[i] = {"answer": "ABCD".find(letter) if letter in list("ABCD") else None,
                       "work": str(a.get("work") or "").strip()}
     return out
+
+
+# ---------------------------------------------------------------- per-test coaching (always on request)
+ANALYSE_SYS = (
+    "You are a supportive exam coach for the RRB Station Master CBT (100 questions in 120 minutes, about 72 seconds "
+    "per question, 1/3 negative marking). You are given FACTS about ONE practice test. Use only those facts - "
+    "never invent numbers, topics or questions. Be specific, kind and practical. "
+    'Reply with JSON only: {"summary": string (2-3 sentences), "time_management": [string] (3-5 observations or tips '
+    'that cite the real numbers; if time was not recorded say so), "strong": [{"topic": string, "evidence": string}], '
+    '"weak": [{"topic": string, "evidence": string, "fix": string}], "plan": [string] (3-5 concrete next steps)}. '
+    "Strong and weak topics must be topics that appear in the facts."
+)
+
+
+def _strs(x, n):
+    return [str(i).strip() for i in (x if isinstance(x, list) else []) if str(i).strip()][:n]
+
+
+def _items(x, keys, n):
+    out = []
+    for it in (x if isinstance(x, list) else [])[:n]:
+        if isinstance(it, dict) and str(it.get(keys[0], "")).strip():
+            out.append({k: str(it.get(k, "")).strip() for k in keys})
+    return out
+
+
+def analyse_test(facts: str) -> dict:
+    d = _chat(ANALYSE_SYS, facts, max_tokens=1800)
+    return {
+        "summary": str(d.get("summary", "")).strip(),
+        "time_management": _strs(d.get("time_management"), 6),
+        "strong": _items(d.get("strong"), ("topic", "evidence"), 6),
+        "weak": _items(d.get("weak"), ("topic", "evidence", "fix"), 6),
+        "plan": _strs(d.get("plan"), 6),
+    }
+
+
+EXPLAIN_SYS = (
+    "You explain mistakes on multiple-choice questions for an Indian railway recruitment exam. For each question you "
+    "get the correct option, the option the student chose (or none), and sometimes the official solution. "
+    "Explain in at most 60 words why the correct option is right, with the key step or calculation; if the student "
+    "chose a wrong option, say in one short sentence the likely mistake. Treat the given correct option as the key - "
+    "but if it clearly looks wrong to you, begin with 'Check the answer key:' and say why. "
+    'Reply with JSON only: {"explanations":[{"i":number,"text":string}]}.'
+)
+
+
+def explain_mistakes(items: list[dict]):
+    """items: [{text, options[4], correct:int, chosen:int|None, solution:str|None}] -> [str|None]."""
+    parts = []
+    for i, q in enumerate(items):
+        opts = "\n".join(f"{'ABCD'[k]}) {o}" for k, o in enumerate(q["options"]))
+        chosen = "ABCD"[q["chosen"]] if q["chosen"] is not None else "none (skipped)"
+        sol = f"\nOfficial solution: {q['solution']}" if q.get("solution") else ""
+        parts.append(f"{i}: {q['text']}\n{opts}\nCorrect: {'ABCD'[q['correct']]}\nStudent chose: {chosen}{sol}")
+    d = _chat(EXPLAIN_SYS, "\n\n".join(parts), max_tokens=2500)
+    out = [None] * len(items)
+    for e in d.get("explanations", []):
+        i = e.get("i")
+        if isinstance(i, int) and 0 <= i < len(items) and str(e.get("text", "")).strip():
+            out[i] = str(e["text"]).strip()
+    return out

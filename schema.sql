@@ -55,3 +55,6 @@ create index if not exists questions_topic_idx on questions(subject, topic);
 
 -- ===== Upgrade for graphs / figures (safe to run on an existing database) =====
 alter table questions add column if not exists image text;
+
+-- ===== Upgrade for optional AI analysis of a finished test (safe to run on an existing database) =====
+alter table attempts add column if not exists ai jsonb;

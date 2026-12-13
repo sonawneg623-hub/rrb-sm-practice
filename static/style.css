@@ -345,3 +345,11 @@ dialog.zoom { max-width: min(96vw, 1000px); width: auto; padding: .6rem; backgro
 dialog.zoom img { display: block; max-width: 100%; max-height: 80vh; margin: 0 auto; }
 dialog.misc { max-width: 440px; } dialog.misc label { margin-bottom: .5rem; }
 dialog.misc label.row { flex-wrap: nowrap; align-items: center; gap: .6rem; }
+
+/* AI coach */
+#aiCard h3 { margin: 1rem 0 .4rem; font-size: .95rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+ol.why { margin: .4rem 0 0; padding-left: 1.3rem; font-size: .92rem; } ol.why li { margin: .25rem 0; }
+.aitag { display: flex; flex-direction: column; gap: .15rem; padding: .6rem .8rem; margin-bottom: .45rem; border-radius: 10px; border-left: 4px solid var(--grey); background: var(--surface-2); font-size: .92rem; }
+.aitag.good { border-left-color: var(--green); } .aitag.bad { border-left-color: var(--red); } .aitag .fix { font-weight: 600; }
+.expl.aiexp { border-left: 4px solid var(--amber); }
+#aiCard .row { margin-top: .7rem; }

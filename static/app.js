@@ -800,6 +800,7 @@ function renderResult() {
       <span class="muted">${v.correct} right · ${v.wrong} wrong · ${v.skipped} skipped · <b style="color:var(--ink)">${v.score}/${v.total * a.config.marks_per_q}</b></span></div>
       <div class="seg" title="correct / wrong / skipped"><i class="c" style="width:${pct(v.correct, v.total)}%"></i><i class="w" style="width:${pct(v.wrong, v.total)}%"></i><i class="s" style="width:${pct(v.skipped, v.total)}%"></i></div></div>`).join('')}</div>
     ${topicTable(a)}
+    ${aiCard(a)}
     <div class="row"><button class="btn" onclick="to('/test/${a.id}/review/all')">Review answers</button><button class="btn ghost" onclick="to('/test/${a.id}/review/wrong')">Only wrong</button><button class="btn ghost" onclick="go('builder')">Take another test</button></div>`);
 }
 function topicTable(a) {
@@ -817,7 +818,64 @@ function topicTable(a) {
       <div class="seg"><i class="c" style="width:${pct(o.c, n)}%"></i><i class="w" style="width:${pct(o.w, n)}%"></i><i class="s" style="width:${pct(o.s, n)}%"></i></div></div>`; }).join('')}
     ${a.questions.some(q => q.time) ? `<p class="muted small" style="margin:.7rem 0 0">About ${Math.round(target)}s per question is available in the real exam.</p>` : ''}</div>`;
 }
+// ---------- optional AI coach for one finished test (runs only when the button is tapped) ----------
+const mistakeIds = a => a.questions.filter(q => q.chosen !== q.answer && !q.image).map(q => q.id);   // wrong or skipped, no graph
+function aiCard(a) {
+  const ai = a.ai || {}, an = ai.analysis, exps = ai.explanations || {};
+  const all = mistakeIds(a), todo = all.filter(id => !exps[id]);
+  if (!AI && !an) return `<div class="card"><h2>AI coach <span class="badge warn">optional</span></h2>
+    <p class="muted small" style="margin:0">Turn on AI to get a personal analysis of each test: time management, strong and weak concepts, and explanations of your mistakes. Add a free GROQ_API_KEY on the server.</p></div>`;
+  const expBtn = !AI || !all.length ? '' : todo.length
+    ? `<button class="btn ghost" onclick="runAiExplain()">Explain my mistakes (${todo.length})</button>`
+    : `<button class="btn ghost" onclick="to('/test/${a.id}/review/wrong')">See AI explanations</button>`;
+  if (!an) return `<div class="card" id="aiCard"><h2>AI coach <span class="badge good">optional</span></h2>
+    <p class="muted">Get a personal read of this test: how you used your time, which concepts are strong or weak, and a short study plan. Nothing runs unless you tap a button.</p>
+    <div id="aiMsg"></div><div class="row"><button class="btn amber" onclick="runAiAnalysis()">Analyse this test with AI</button>${expBtn}</div></div>`;
+  const tag = (x, kind, extra) => `<div class="aitag ${kind}"><b>${esc(x.topic)}</b><span>${esc(x.evidence)}</span>${extra ? `<span class="fix">${esc(extra)}</span>` : ''}</div>`;
+  return `<div class="card" id="aiCard"><div class="row"><h2 class="grow" style="margin:0">AI analysis</h2><span class="muted small">${an.created_at ? fmtDate(an.created_at) : ''}</span></div>
+    <p style="margin:.7rem 0">${esc(an.summary)}</p>
+    ${an.time_management.length ? `<h3>Time management</h3><ul class="why">${an.time_management.map(t => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}
+    ${an.strong.length ? `<h3>Strong concepts</h3>${an.strong.map(x => tag(x, 'good')).join('')}` : ''}
+    ${an.weak.length ? `<h3>Weak concepts</h3>${an.weak.map(x => tag(x, 'bad', x.fix ? 'Fix: ' + x.fix : '')).join('')}` : ''}
+    ${an.plan.length ? `<h3>Your next steps</h3><ol class="why">${an.plan.map(t => `<li>${esc(t)}</li>`).join('')}</ol>` : ''}
+    <p class="muted small">AI-generated guidance based on this test's results. Use it as a guide, not a verdict.</p>
+    <div id="aiMsg"></div><div class="row">${AI ? '<button class="btn sm ghost" onclick="runAiAnalysis()">Re-run analysis</button>' : ''}${expBtn}</div></div>`;
+}
+function aiMsg(msg, kind = '') { const m = $('#aiMsg'); if (m) m.innerHTML = msg ? `<div class="banner ${kind}" role="status">${esc(msg)}</div>` : ''; }
+const aiBusy = on => document.querySelectorAll('#aiCard button').forEach(b => { b.disabled = on; });
+async function runAiAnalysis() {
+  const id = cur.id; aiBusy(true); aiMsg('AI is analysing this test…', 'info');
+  try { const r = await post(`/attempts/${id}/ai/analysis`, {}); cur.ai = { ...(cur.ai || {}), analysis: r }; renderResult(); }
+  catch (e) { aiMsg(e.message); aiBusy(false); }
+}
+async function runAiExplain() {
+  const id = cur.id, have = (cur.ai && cur.ai.explanations) || {}, todo = mistakeIds(cur).filter(q => !have[q]);
+  aiBusy(true); let n = 0;
+  try {
+    for (let s = 0; s < todo.length; s += 5) {
+      aiMsg(`AI is explaining your mistakes ${s + 1}–${Math.min(s + 5, todo.length)} of ${todo.length}…`, 'info');
+      const r = await post(`/attempts/${id}/ai/explain`, { question_ids: todo.slice(s, s + 5) });
+      cur.ai = { ...(cur.ai || {}), explanations: { ...((cur.ai && cur.ai.explanations) || {}), ...r.explanations } }; n += Object.keys(r.explanations).length;
+    }
+    renderResult(); toast(`Explained ${n} question${n === 1 ? '' : 's'} - open Review to read them`, 4500);
+  } catch (e) { aiMsg(e.message + (n ? ` (${n} already saved)` : '')); aiBusy(false); }
+}
+async function aiExplainOne(qid) {
+  try {
+    const r = await post(`/attempts/${cur.id}/ai/explain`, { question_ids: [qid] });
+    cur.ai = { ...(cur.ai || {}), explanations: { ...((cur.ai && cur.ai.explanations) || {}), ...r.explanations } };
+    if (!r.explanations[qid]) toast('The AI could not explain this one');
+    renderReview(cur.rf || 'all');
+  } catch (e) { toast(e.message, 5000); }
+}
+function aiExpl(q) {
+  const t = cur.ai && cur.ai.explanations && cur.ai.explanations[q.id];
+  if (t) return `<div class="expl aiexp"><b>AI explanation</b> <span class="muted small">(AI-generated, check it)</span><br>${esc(t)}</div>`;
+  if (AI && q.chosen !== q.answer && !q.image) return `<button class="btn sm ghost" style="margin-top:.6rem" onclick="aiExplainOne('${q.id}')">AI: explain this</button>`;
+  return '';
+}
 function renderReview(f) {
+  cur.rf = f;
   const items = cur.questions.map((q, i) => ({ q, i })).filter(({ q }) => f === 'all' || (f === 'wrong' && q.chosen !== null && q.chosen !== q.answer) || (f === 'skipped' && q.chosen === null));
   shell('home', `<div class="row" style="margin-bottom:1rem"><button class="btn ghost" onclick="to('/test/${cur.id}')">Back to result</button>
     ${['all', 'wrong', 'skipped'].map(x => `<button class="chip" aria-pressed="${x === f}" onclick="to('/test/${cur.id}/review/${x}')">${x[0].toUpperCase() + x.slice(1)}</button>`).join('')}</div>
@@ -826,7 +884,7 @@ function renderReview(f) {
       <div class="qtext">${esc(q.text)}</div>
       ${q.image ? `<img class="qimg" src="${q.image}" alt="Figure for this question" onclick="zoomImg(this.src)">` : ''}
       ${q.options.map((o, k) => `<div class="ro ${k === q.answer ? 'right' : k === q.chosen ? 'wrongc' : ''}"><b>${L[k]}.</b> ${esc(o)}${k === q.answer ? ' ✓' : ''}${k === q.chosen && k !== q.answer ? ' (your answer)' : ''}</div>`).join('')}
-      ${q.explanation ? `<div class="expl"><b>Solution:</b> ${esc(q.explanation)}</div>` : ''}</div>`).join('') : '<p class="muted">Nothing to show here.</p>'}`);
+      ${q.explanation ? `<div class="expl"><b>Solution:</b> ${esc(q.explanation)}</div>` : ''}${aiExpl(q)}</div>`).join('') : '<p class="muted">Nothing to show here.</p>'}`);
 }
 
 // ---------- boot ----------
